@@ -160,6 +160,9 @@ recorded in [MPI_PROGRESS.md](MPI_PROGRESS.md).
 - [Release notes](docs/release-notes.md): version scope, validation evidence, and upgrade notes.
 - [Python interface reference](docs/python-wrapper.md): complete case example,
   options, dynamic updates, MPI, restart behavior, loads, and output formats.
+- [Thin-layer and full Navier-Stokes](docs/python-wrapper.md#thin-layer-and-full-navier-stokes)
+  explains how to match standalone `IFULLNS` settings and compares measured
+  iteration times and wing loads.
 - [Known limitations and validation gaps](docs/limitations.md): implementation
   constraints, unavailable capabilities, and the scope of current test evidence.
 - [Runnable case template](examples/python/standard_case.py).

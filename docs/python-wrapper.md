@@ -144,7 +144,7 @@ a `SolverOptions` object. `snapshot()` makes an independent copy when needed.
 | `freestream_turbulence_intensity` | `None` | Positive free-stream turbulence intensity in percent; None retains native defaults |
 | `freestream_eddy_viscosity` | `None` | Positive free-stream viscosity ratio mu_t/mu_inf; None retains native defaults |
 | `keep_ambient_turbulence` | `False` | Prevent ambient turbulence decay using native KEEPAMBIENT |
-| `full_navier_stokes` | `True` | Full N-S terms for viscous models; disabled internally for Euler |
+| `full_navier_stokes` | `True` | Include mean-flow viscous cross derivatives. Set `False` for the [thin-layer approximation](#thin-layer-and-full-navier-stokes). Ignored for Euler. |
 | `y_up` | `False` | False: alpha in the x-z plane; True: native y-up coordinate convention |
 
 Viscous models require a positive Reynolds number. The interface converts Reynolds
@@ -175,6 +175,70 @@ needed for time-accurate continuation are not yet exposed.
 | `gamma-theta` | 40 |
 
 For extruded 2D grids, viscosity is disabled in the two-plane i direction.
+
+### Thin-layer and full Navier-Stokes
+
+For viscous cases, Python defaults to full Navier-Stokes (`IFULLNS=1`).
+The [standalone input reader](../source/cfl3d/libs/readkey.F) defaults to
+`IFULLNS=0` when the input deck omits the keyword. To match that setting, use
+
+```python
+solver.setOption("full_navier_stokes", False)
+```
+
+Thin-layer retains viscous derivatives along each active grid direction.
+Full N-S adds cross derivatives to the mean-flow viscous fluxes. Both settings
+use thin-layer diffusion in the turbulence equations. See the
+[CFL3D formulation notes](Cfl3dv6/cfl3dv6_new.html#ifull).
+Changing this option normally initializes the next solve from freestream.
+
+On a grid aligned with an attached boundary layer, the wall-normal gradient
+of tangential velocity often dominates shear stress. The omitted terms can have
+little effect on skin friction. Pressure loads can still change. Check lift,
+pressure drag and viscous drag at comparable convergence before using the
+approximation for design comparisons.
+
+#### Measured iteration time
+
+The table gives median milliseconds per cycle over four runs per setting.
+Savings are relative to full N-S within each row.
+
+| Fortran build | Case | Full N-S (ms) | Thin-layer (ms) | Time saved |
+| --- | --- | ---: | ---: | ---: |
+| GNU 13.3 `-O2` | L2 half-wing, single grid | 15.30 | 13.06 | 14.6% |
+| GNU 13.3 `-O2` | 3D flat plate, three-level W-cycle | 35.06 | 27.27 | 22.2% |
+| ifort 2021.13.2 `-O2 -march=core-avx2` | L2 half-wing, single grid | 11.58 | 10.40 | 10.2% |
+| ifort 2021.13.2 `-O2 -march=core-avx2` | 3D flat plate, three-level W-cycle | 23.08 | 19.77 | 14.3% |
+
+Both SA cases ran on a virtualized AMD Ryzen 7 6800H with three Intel MPI
+ranks pinned to separate physical cores (one host and two workers). Each run
+started with 10 warm-up cycles in resident mode. We timed the next native
+advance on each rank, took the longest elapsed time and divided by 75 cycles
+for the wing or 40 for the plate. We reversed the run order in two of the
+four pairs. These measurements exclude initialization and Python result
+extraction. Repeat on the target mesh and hardware to estimate production costs.
+
+#### Wing loads after 4,000 cycles
+
+A separate GNU `-O2` comparison used the 24,192-cell L2 half-wing at Mach 0.85,
+2° angle of attack, Reynolds number 7.223 million per metre and CFL 2.
+The two nonresident solves ran concurrently on separate cores. Native solve
+times were 117.43 s for full N-S and 105.35 s for thin-layer (10.3% less).
+
+| Quantity | Full N-S | Thin-layer |
+| --- | ---: | ---: |
+| Lift coefficient `CL` | 0.345688 | 0.343169 |
+| Total drag coefficient `CD` | 0.033737 | 0.033562 |
+| Pressure drag coefficient `CDp` | 0.029490 | 0.029312 |
+| Viscous drag coefficient `CDv` | 0.004247 | 0.004250 |
+
+Full N-S increased total drag by 1.76 counts (one count is 0.0001 in `CD`).
+Pressure drag increased by 1.78 counts and viscous drag decreased by 0.03,
+with differences computed before rounding. At cycle 45 the absolute difference
+in total drag was only 0.002 counts. Over the last 100 cycles, total drag varied
+by 0.13 counts peak to peak for full N-S and 0.12 for thin-layer.
+These values compare equal iteration
+budgets and do not establish a converged drag difference.
 
 ### Two-equation variants
 
