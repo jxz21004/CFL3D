@@ -68,6 +68,8 @@ def main():
         "coarse_grid_first_order_iterations": args.coarse_grid_first_order_iterations,
         "multigrid_cycle": 2,               # 1: V cycle；2: W cycle
         "multigrid_smoothing": (1,) * args.multigrid_levels,
+        "correction_smoothing": False,      # 回插前平滑粗网格修正量
+        "correction_smoothing_factor": 0.3, # 也可按网格方向设置 (i, j, k)
         "target_cl": args.target_cl,        # None: 固定攻角；数值: 定升反馈
         "alpha_relaxation": 0.5,
         "alpha_step_limit": 0.1,

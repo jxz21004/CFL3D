@@ -3809,9 +3809,10 @@ c     Native initialization has no text headings.
       read(iunit5,10)
 #endif
 #ifdef PYTHON_API
-      issc=0
+      issc=py_mg(6)
       issr=0
-      realval(1:6)=0.3
+      realval(1:3)=py_epsssc
+      realval(4:6)=0.3
 #else
       read(iunit5,*) issc,(realval(n),n=1,3),issr,(realval(n),n=4,6)
 #endif

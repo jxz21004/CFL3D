@@ -622,9 +622,10 @@ class CFL3DMeshAdapter:
 
         def backend():
             from .. import _native
+            from ..solver import _NATIVE_API_VERSION
 
-            if _native.py_api_version() != 22 or not hasattr(_native, "py_warp_matrix"):
-                raise RuntimeError("Rebuild both native extensions for distributed mesh deformation API 22")
+            if _native.py_api_version() != _NATIVE_API_VERSION or not hasattr(_native, "py_warp_matrix"):
+                raise RuntimeError(f"Rebuild both native extensions for API {_NATIVE_API_VERSION}")
 
         self._checked(backend)
         targets = self._targets(surface)

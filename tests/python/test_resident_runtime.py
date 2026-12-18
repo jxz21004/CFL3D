@@ -86,7 +86,8 @@ class ResidentRuntimeTests(unittest.TestCase):
             cases = []
             with CFL3D(grouped_plate(split=25),options(),comm=None) as solver:
                 solver.solve(output_directory=root/'resident')
-                for label,edits in (('mach',{'mach':.3}),('multigrid_levels',{'multigrid_levels':2}),('mesh',{})):
+                for label,edits in (('mach',{'mach':.3}),('multigrid_levels',{'multigrid_levels':2}),
+                                    ('correction_smoothing',{'correction_smoothing':True}),('mesh',{})):
                     previous = solver._resident_context
                     solver.setOptions(edits)
                     if label == 'mesh':

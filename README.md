@@ -4,7 +4,7 @@ A Python interface to the NASA CFL3D V6 structured-grid CFD solver, using NumPy
 f2py to call the Fortran core in the same process. The package supports serial
 execution and the native MPI host/worker path.
 
-Python package version: **0.3.3**. Native interface version: **22**.
+Python package version: **0.3.3**. The development tree requires native API **23**.
 
 Version 0.3.3 adds forward-only MPhys aeroelastic coupling and a reproducible
 L2 example using IDWarp or CFL3D mesh deformation. It also updates control-point
@@ -122,7 +122,8 @@ python -c "from cfl3d import _native; print('native API:', _native.py_api_versio
 python -c "from cfl3d._cgns_native import library; print('CGNS has HDF5:', library().has_hdf5)"
 ```
 
-Version 0.3.3 requires native API `22` (0.3.2 release uses `21`; 0.3.1 uses `20`; 0.3.0 uses `18`; 0.2.0 uses `15`). A `False` HDF5 result still permits CGNS/ADF input;
+Rebuild both extensions for API `23` and restart existing Python processes.
+The 0.3.3 release uses API `22`, 0.3.2 uses `21`, 0.3.1 uses `20`, 0.3.0 uses `18` and 0.2.0 uses `15`. A `False` HDF5 result still permits CGNS/ADF input;
 CGNS/HDF5 input requires a capable libcgns or h5py.
 
 ### Additional Fortran compiler flags

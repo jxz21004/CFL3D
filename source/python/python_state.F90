@@ -8,7 +8,8 @@ module cfl3d_python_state
   integer, allocatable :: py_walloffset(:)
   integer, allocatable :: py_offsets(:), py_qoffsets(:), py_zone_owners(:)
   real(8) :: py_flow(7), py_reference(6), py_time(6), py_keywords(15)
-  integer :: py_run(8), py_mg(5), py_scheme(6), py_flux(3), py_smoothing(5,5)
+  integer :: py_run(8), py_mg(6), py_scheme(6), py_flux(3), py_smoothing(5,5)
+  real(8) :: py_epsssc(3)
   real(8) :: py_rkap(3), py_final_alpha=0.0d0
   real(8) :: py_force_angles(2)=0.0d0
   integer :: py_force_angle_valid=0
@@ -357,7 +358,7 @@ end module
 subroutine py_api_version(version)
   implicit none
   integer, intent(out) :: version
-  version=22
+  version=23
 end subroutine
 
 subroutine py_set_restart_controls(override_alpha)
@@ -525,7 +526,7 @@ subroutine py_abort(status)
 end subroutine
 
 subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference,&
-                        time_control,run_control,mg,smoothing,stages,keywords,scheme,flux,rkap,&
+                        time_control,run_control,mg,epsssc,smoothing,stages,keywords,scheme,flux,rkap,&
                         ngrid,nbc,nconn,mseq,npoints,ncells,status)
   use cfl3d_python_state
   implicit none
@@ -535,7 +536,8 @@ subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference
 #endif
   integer, intent(in) :: ngrid,nbc,nconn,mseq,npoints,ncells
   integer, intent(in) :: dims(3,ngrid),counts(6,ngrid),bcs(8,nbc),blocks(7,ngrid)
-  integer, intent(in) :: connections(10,2,nconn),run_control(8),mg(5),stages(4,mseq)
+  integer, intent(in) :: connections(10,2,nconn),run_control(8),mg(6),stages(4,mseq)
+  real(8), intent(in) :: epsssc(3)
   integer, intent(in) :: scheme(6),flux(3),smoothing(5,5)
   real(8), intent(in) :: bcdata(12,nbc),flow(7),reference(6),time_control(6),keywords(15),rkap(3)
   integer, intent(out) :: status
@@ -572,7 +574,7 @@ subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference
   py_flow=flow; py_reference=reference; py_time=time_control
   py_force_angles=flow(2:3)*(acos(-1.d0)/180.d0); py_force_angle_valid=0
   py_run=run_control; py_mg=mg; py_keywords=keywords
-  py_smoothing=smoothing; py_final_alpha=flow(2)
+  py_epsssc=epsssc; py_smoothing=smoothing; py_final_alpha=flow(2)
   py_scheme=scheme; py_flux=flux; py_rkap=rkap
   ! Only the native host reads coordinates through rp3d. Workers receive
   ! their grid via the existing native MPI setup, not a replicated f2py copy.

@@ -56,6 +56,7 @@ def _cases(controls=False):
             mach=.2, reynolds=6e6, temperature=460/1.8, multigrid_levels=3,
             limiter=(0, 2, 4), flux=(1, 0, 1), inversion=(1, 0, 1), kappa=(0., 1/3, 1/3),
             multigrid_up_iterations=1, iterations=5, first_order_iterations=2,
+            correction_smoothing=True, correction_smoothing_factor=(0., .2, .4),
             coarse_grid_stages=(MultigridStage(3, 2, 1, (1, 2)),))
         yield "lift_plate", split_plate(), SolverOptions(turbulence="sst", cfl=3.,
             mach=.2, reynolds=6e6, temperature=460/1.8, multigrid_levels=2,

@@ -35,6 +35,10 @@ class ControlValidationTests(unittest.TestCase):
             dict(multigrid_levels=2, multigrid_smoothing=(1,)),
             dict(multigrid_levels=2, multigrid_smoothing=(0, 1)),
             dict(multigrid_smoothing=(20,), multigrid_up_iterations=1),
+            dict(correction_smoothing=1), dict(correction_smoothing_factor=True),
+            dict(correction_smoothing_factor=(0., .2)),
+            dict(correction_smoothing_factor=(.1, -.2, .3)),
+            dict(correction_smoothing_factor=float("nan")),
             dict(coarse_grid_stages=[MultigridStage(3, 1)]),
             dict(coarse_grid_stages=("bad",)),
             dict(multigrid_levels=2, coarse_grid_stages=(MultigridStage(2, 2), MultigridStage(3, 2))),
@@ -50,6 +54,28 @@ class ControlValidationTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("cfl3d._native"), "Build the native extension first")
 class NativeControlTests(unittest.TestCase):
+    def test_coarse_grid_correction_smoothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            options = SolverOptions(turbulence="sa", mach=.2, cfl=1., iterations=5, multigrid_levels=3,
+                                    writevolumesolution=False, writeTecplotSurfaceSolution=False, progress=False)
+
+            def field(name, **changes):
+                solver = CFL3D(flatplate_mesh(), replace(options, **changes), comm=None)
+                return solver.solve(output_directory=Path(directory) / name).fields["flatplate"]
+
+            baseline = field("default")
+            smooth = field("enabled", correction_smoothing=True)
+            self.assertTrue(np.isfinite(smooth).all())
+            self.assertGreater(np.max(np.abs(smooth - baseline)), 0.)
+            np.testing.assert_array_equal(smooth, field("uniform", correction_smoothing=True,
+                                                       correction_smoothing_factor=(.3, .3, .3)))
+            np.testing.assert_array_equal(baseline, field("disabled", correction_smoothing_factor=.5))
+            # The extruded plate has only two i planes, so only j and k can be smoothed.
+            np.testing.assert_array_equal(baseline, field("i_only", correction_smoothing=True,
+                                                         correction_smoothing_factor=(.3, 0., 0.)))
+            np.testing.assert_array_equal(field("single", multigrid_levels=1),
+                                          field("single_on", multigrid_levels=1, correction_smoothing=True))
+
     def test_default_limiter_matches_explicit_four_and_allows_unlimited(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

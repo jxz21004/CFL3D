@@ -17,6 +17,7 @@ import numpy as np
 from .cgns import CGNSMesh
 
 _NATIVE_LOCK = threading.Lock()
+_NATIVE_API_VERSION = 23
 _AUTO_COMM = object()
 _DEFAULT_RESTART_INTERVAL = 99999
 _MODELS = {"euler": 0, "laminar": 1, "sa": 5, "sst": 7, "komega": 6, "gamma-theta": 40,
@@ -146,6 +147,8 @@ class SolverOptions:
     resident: bool = False  # Opt-in native workspace lifetime; see docs/distributed-storage.md.
     coarse_grid_stages: tuple[MultigridStage, ...] | None = None
     progress: bool = True  # Rank-0 phase checkpoints for long first calls.
+    correction_smoothing: bool = False
+    correction_smoothing_factor: float | tuple[float, float, float] = 0.3
 
     def __setattr__(self, key, value):
         name = _OPTION_NAMES.get(key.casefold()) if isinstance(key, str) else None
@@ -175,7 +178,8 @@ class SolverOptions:
             if name in values:
                 raise ValueError(f"Duplicate CFL3D option ignoring case: {key!r}")
             values[name] = deepcopy(value)
-        for name in ("limiter", "flux", "inversion", "kappa", "moment_center", "multigrid_smoothing"):
+        for name in ("limiter", "flux", "inversion", "kappa", "moment_center", "multigrid_smoothing",
+                     "correction_smoothing_factor"):
             if isinstance(values.get(name), list):
                 values[name] = tuple(values[name])
         for option_name in ("coarse_grid_stages",):
@@ -304,7 +308,7 @@ def _validate_options(values):
         raise ValueError("Require positive Mach, temperature, CFL and gamma > 1")
     if values["cfl_ramp_factor"] < 1:
         raise ValueError("cfl_ramp_factor must be >= 1")
-    for name in ("mesh_sequence", "full_navier_stokes", "y_up"):
+    for name in ("mesh_sequence", "full_navier_stokes", "y_up", "correction_smoothing"):
         if not isinstance(values[name], bool):
             raise ValueError(f"{name} must be a boolean")
     if min(values["sref"], values["cref"], values["bref"], values["turbulence_cfl"], values["eddy_viscosity_limit"]) <= 0:
@@ -317,6 +321,8 @@ def _validate_options(values):
     _directions(values["flux"], "flux", (0, 1))
     _directions(values["inversion"], "inversion", (0, 1))
     _directions(values["kappa"], "kappa")
+    if min(_directions(values["correction_smoothing_factor"], "correction_smoothing_factor")) < 0:
+        raise ValueError("correction_smoothing_factor entries must be nonnegative")
     _integer(values["alpha_update_interval"], "alpha_update_interval", 1)
     if min(values["alpha_relaxation"], values["alpha_step_limit"]) <= 0:
         raise ValueError("Alpha relaxation and step limit must be positive")
@@ -1962,7 +1968,10 @@ class CFL3D:
                     reference=np.array([o.sref, o.cref, o.bref, *o.moment_center]),
                     time_control=np.array([-o.cfl, 0., o.cfl_ramp_steps, o.cfl_ramp_factor, 0., 10.]),
                     run_control=np.array([-len(zones), 0, 0, o.restart_interval, 0, i2d, 1, 1], dtype=np.int32),
-                    mg=np.array([mseq, int(o.multigrid_levels > 1), 0, o.multigrid_up_iterations, o.multigrid_cycle], dtype=np.int32),
+                    mg=np.array([mseq, int(o.multigrid_levels > 1), 0, o.multigrid_up_iterations,
+                                 o.multigrid_cycle, int(o.correction_smoothing)], dtype=np.int32),
+                    epsssc=np.array(_directions(o.correction_smoothing_factor, "correction_smoothing_factor"),
+                                    dtype=np.float64),
                     smoothing=smoothing,
                     stages=stages, keywords=np.array([int(o.full_navier_stokes and model != 0), o.turbulence_subiterations,
                         o.turbulence_cfl, o.eddy_viscosity_limit, o.gamma,
@@ -1988,7 +1997,7 @@ class CFL3D:
                                + (" --mpi" if self.comm is not None else "")) from exc
         if bool(module.py_build_info()) != (self.comm is not None):
             raise RuntimeError("Native extension MPI mode does not match the solver")
-        if getattr(module, "py_api_version", lambda: 0)() != 22:
+        if getattr(module, "py_api_version", lambda: 0)() != _NATIVE_API_VERSION:
             raise RuntimeError("Native interface changed; rebuild with python tools/build_python.py"
                                + (" --mpi" if self.comm is not None else "") + " and restart Python")
         return module

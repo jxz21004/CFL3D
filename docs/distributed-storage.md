@@ -332,7 +332,7 @@ Current prototype boundaries:
   initialize a new context. Arbitrary live updates remain future work.
 - `resident` defaults to False. Updating builds alone does not opt into this path.
 
-Both extensions must be rebuilt for API 22 and existing Python processes restarted:
+Rebuild both extensions for API 23 and restart existing Python processes.
 
 ```bash
 python tools/build_python.py --jobs 8
@@ -513,6 +513,6 @@ There is no handwritten GMRES and no automatic dependency-based switching or
 failure fallback. Neither backend retains x0 or changes resident flow until a
 candidate is submitted. Whole-zone partitioning, replicated topology metadata,
 distance-search traffic and production scaling remain limitations. Both native
-extensions must support API 22. PETSc is optional and loaded only on request;
+extensions must support API 23. PETSc is optional and loaded only on request;
 its build must use a compatible MPI runtime. See the
 [backend reference](python-wrapper.md#fmem-linear-solver-backends).

@@ -107,7 +107,7 @@ python module _native
             integer intent(in) :: comm
             integer intent(out) :: status
         end subroutine py_set_communicator
-        subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference,time_control,run_control,mg,smoothing,stages,keywords,scheme,flux,rkap,ngrid,nbc,nconn,mseq,npoints,ncells,status) ! in :_native:source/python/python_state.F90
+        subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference,time_control,run_control,mg,epsssc,smoothing,stages,keywords,scheme,flux,rkap,ngrid,nbc,nconn,mseq,npoints,ncells,status) ! in :_native:source/python/python_state.F90
             integer dimension(3,ngrid),intent(in) :: dims
             integer dimension(6,ngrid),intent(in),depend(ngrid) :: counts
             integer dimension(8,nbc),intent(in) :: bcs
@@ -118,7 +118,8 @@ python module _native
             real(kind=8) dimension(6),intent(in) :: reference
             real(kind=8) dimension(6),intent(in) :: time_control
             integer dimension(8),intent(in) :: run_control
-            integer dimension(5),intent(in) :: mg
+            integer dimension(6),intent(in) :: mg
+            real(kind=8) dimension(3),intent(in) :: epsssc
             integer dimension(5,5),intent(in) :: smoothing
             integer dimension(4,mseq),intent(in) :: stages
             real(kind=8) dimension(15),intent(in) :: keywords

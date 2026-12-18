@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Exposed native coarse-grid correction smoothing through `correction_smoothing`
+  and `correction_smoothing_factor`. Smoothing remains off by default.
+  Rebuild both native extensions for API 23 and restart Python and MPI processes.
+
 ## 0.3.3 — MPhys coupling and mesh deformation controls
 
 Release date: 2026-10-29. Native interface version: **22**.

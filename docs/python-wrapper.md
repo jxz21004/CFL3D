@@ -1,6 +1,6 @@
 # Python interface reference
 
-This document describes Python package **0.3.3**, native interface version **22**.
+This document describes the development tree after **0.3.3**, native interface version **23**.
 Sections marked "after 0.2.0" are included in 0.3.0 but absent from the `v0.2.0`
 tag. Experimental features retain their documented limitations.
 For the project motivation, requirements, and build commands, see the
@@ -349,6 +349,8 @@ output data sets, rather than specifying an iteration interval.
 | `coarse_grid_iterations` | `50` | Iterations on each preliminary stage of the automatic sequence |
 | `multigrid_up_iterations` | `0` | MTT: additional updates on the upward sweep, 0..19 |
 | `multigrid_smoothing` | `None` | MIT per global level, ordered coarse to fine; defaults to one update per level |
+| `correction_smoothing` | `False` | ISSC enables implicit smoothing of the coarse-grid correction before interpolation |
+| `correction_smoothing_factor` | `0.3` | EPSSSC coefficients, one nonnegative finite number or a tuple in grid (i, j, k) order |
 | `coarse_grid_stages` | `None` | Explicit coarse startup stages, excluding the finest stage; tuple of `MultigridStage` objects or dictionaries in options mappings |
 
 Each coarsened direction must have a cell count divisible by
@@ -365,6 +367,24 @@ actually used must be positive.
 Without mesh sequencing, the solve starts on the finest grid and uses the requested
 V/W cycles. Cached continuation restores the finest-grid state, rebuilds coarse
 work arrays, retains V/W cycles, and skips preliminary coarse-to-fine startup.
+
+To smooth corrections on the upward sweep of a V or W cycle, use
+
+```python
+solver.setOptions({
+    "multigrid_levels": 3,
+    "correction_smoothing": True,
+    "correction_smoothing_factor": (0.3, 0.3, 0.3),
+})
+```
+
+The scalar `0.3` sets all three coefficients to the values shown. Zero skips a
+direction. Setting coefficients alone leaves the switch off. CFL3D filters the
+five flow corrections within each block before interpolating to the next finer
+grid. This leaves the MIT update counts, full-solution transfers during mesh
+sequencing and residual smoothing (ISSR) unchanged. Single-level cycles have no
+correction to filter. Changing these options allows ordinary cached continuation
+and triggers a fresh initialization in resident mode.
 
 Explicit coarse stages provide finer startup control (development after 0.2.0):
 
@@ -1724,7 +1744,7 @@ Current boundaries and costs:
   ranks. Boundary-search traffic can be expensive. Production timing and peak
   memory for both backends remain unmeasured.
 - The **serial native extension is required on every rank**, even when CFD uses
-  the MPI extension. Rebuild both extensions for API 22. Constructing no adapter
+  the MPI extension. Rebuild both extensions for API 23. Constructing no adapter
   adds no deformation work or persistent reference-grid copy to ordinary CFD.
 
 
@@ -1881,7 +1901,7 @@ Minimal selection avoids increasing controls just because the CFD mesh is finer.
 Automatic uniform selection can be much denser: required indices 0, 3, 8 have
 largest common stride 1. Inspect the resulting lists before production runs.
 These modes do not eliminate whole-zone partition limits or guarantee a specific
-warping time. For ownership, boundary policies and API 22 rebuild requirements,
+warping time. For ownership, boundary policies and API 23 rebuild requirements,
 see the [adapter reference](#native-cfl3d-deformation-adapter-api-22-experimental).
 
 ### Resident coordinate updates (experimental, native API 18)

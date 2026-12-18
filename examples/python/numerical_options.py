@@ -31,6 +31,10 @@ def add_numerical_options(parser):
     parser.add_argument("--coarse-grid-first-order-iterations", type=int, default=0)
     parser.add_argument("--multigrid-up-iterations", type=int, default=0)
     parser.add_argument("--multigrid-smoothing", type=int, nargs="+")
+    parser.add_argument("--correction-smoothing", action="store_true",
+                        help="Smooth coarse-grid corrections before interpolation")
+    parser.add_argument("--correction-smoothing-factor", type=float, nargs="+", default=[.3],
+                        help="One coefficient or three in i j k order (requires --correction-smoothing to take effect)")
     parser.add_argument("--eddy-viscosity-limit", type=float, default=1e5)
 
 
@@ -43,14 +47,14 @@ def numerical_options(parser, args):
         "target_cl", "alpha_relaxation", "alpha_step_limit", "alpha_update_interval",
         "multigrid_levels", "multigrid_cycle", "mesh_sequence", "coarse_grid_iterations",
         "first_order_iterations", "coarse_grid_first_order_iterations", "multigrid_up_iterations",
-        "eddy_viscosity_limit")}
+        "correction_smoothing", "eddy_viscosity_limit")}
     result.update(writevolumesolution=args.write_volume,
                   writeTecplotSurfaceSolution=args.write_surface,
                   writeflowsolution=args.write_flow)
-    for name in ("limiter", "flux", "inversion", "kappa"):
+    for name in ("limiter", "flux", "inversion", "kappa", "correction_smoothing_factor"):
         values = getattr(args, name)
         if len(values) not in (1, 3):
-            parser.error(f"--{name} requires one value or three values in i j k order")
+            parser.error(f"--{name.replace('_', '-')} requires one value or three values in i j k order")
         result[name] = values[0] if len(values) == 1 else tuple(values)
     result["multigrid_smoothing"] = tuple(args.multigrid_smoothing) if args.multigrid_smoothing else None
     return result
