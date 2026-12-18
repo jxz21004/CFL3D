@@ -76,6 +76,10 @@ using MPI shared-memory transport also need sufficient `/dev/shm` space.
 
 ## Minimal installation
 
+The standard solver builds use `-O2` without an explicit AVX2 target. To enable
+AVX2, use the [AVX2 build commands](#enable-avx2) for the solver extensions.
+Package registration and the CGNS bridge build stay the same.
+
 From the repository root, with the dependencies above already installed:
 
 ```bash
@@ -125,6 +129,46 @@ python -c "from cfl3d._cgns_native import library; print('CGNS has HDF5:', libra
 Rebuild both extensions for API `23` and restart existing Python processes.
 The 0.3.3 release uses API `22`, 0.3.2 uses `21`, 0.3.1 uses `20`, 0.3.0 uses `18` and 0.2.0 uses `15`. A `False` HDF5 result still permits CGNS/ADF input;
 CGNS/HDF5 input requires a capable libcgns or h5py.
+
+### Enable AVX2
+
+Use these commands only when every CPU that will run the solver supports
+AVX2. On Linux, check `lscpu | grep -w avx2` on the compute nodes.
+Choose one compiler family and build the MPI extension if you run in parallel.
+Each command replaces the selected extension. Finish active solves first and
+restart Python and MPI processes after building.
+
+**Intel Fortran Classic** uses `-march=core-avx2` for the explicit target
+used in the [MPI timing comparison](docs/python-wrapper.md#measured-iteration-time).
+The `-xHost` option selects instructions based on the build machine, so its
+target can vary.
+
+```bash
+python tools/build_python.py --compiler-family intel --fc ifort --jobs 8 \
+    --extra-fflags="-march=core-avx2"
+python tools/build_python.py --mpi --compiler-family intel --fc mpiifort --jobs 8 \
+    --extra-fflags="-march=core-avx2"
+```
+
+**GNU Fortran** uses `-mavx2`. These commands also request 256-bit vectors
+and disable floating-point contraction. For MPI, check that `mpif90` invokes
+GNU Fortran.
+
+```bash
+python tools/build_python.py --fc gfortran --jobs 8 \
+    --extra-fflags="-mavx2 -mprefer-vector-width=256 -ffp-contract=off"
+python tools/build_python.py --mpi --fc mpif90 --jobs 8 \
+    --extra-fflags="-mavx2 -mprefer-vector-width=256 -ffp-contract=off"
+```
+
+Check the installed extensions' build records for the requested target.
+
+```bash
+grep -H -E -- '-march=core-avx2|-mavx2' cfl3d/_native*.so.build.json
+```
+
+Each matching filename identifies a build that requested AVX2. Compare
+iteration times and loads on your target hardware before adopting the flags.
 
 ### Additional Fortran compiler flags
 
