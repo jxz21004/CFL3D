@@ -54,6 +54,8 @@ def main():
         "freestream_pressure": 101325.0,    # Pa；用于将系数换算为 N / N*m
         "gamma": 1.4,
         "turbulence": "sst",
+        # Python 默认开启 Full N-S，推荐三维黏性算例保留平均流黏性通量中的交叉导数。
+        # 原版 CFL3D 省略 IFULLNS 时采用薄层近似。设为 False 可与其对齐，通常更快，但气动力可能变化。
         "full_navier_stokes": True,
         "cfl": 1.0,
         "iterations": args.iterations,

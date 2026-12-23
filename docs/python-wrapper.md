@@ -37,6 +37,8 @@ options = {
     "reynolds": 7.223294882e6,           # Reynolds number per metre
     "gamma": 1.4,
     "turbulence": "sa",
+    # Python defaults to True, recommended for 3D viscous cases to retain mean-flow cross derivatives.
+    # False matches standalone CFL3D's thin-layer default (IFULLNS=0). It usually saves time but can change loads.
     "full_navier_stokes": True,
     "eddy_viscosity_limit": 1e5,
     "sref": 45.5,                       # Reference area, m^2

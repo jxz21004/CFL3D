@@ -107,6 +107,7 @@ class SolverOptions:
     mesh_sequence: bool = False
     coarse_grid_iterations: int = 50
     multigrid_cycle: int = 2  # NGAM: 1 V, 2 W
+    # Include mean-flow viscous cross derivatives. False matches the standalone default (IFULLNS=0).
     full_navier_stokes: bool = True
     turbulence_subiterations: int = 1
     turbulence_cfl: float = 5.0
