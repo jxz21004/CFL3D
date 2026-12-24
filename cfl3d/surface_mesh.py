@@ -10,6 +10,11 @@ import hashlib
 import numpy as np
 
 
+def coupling_owner(zone, size):
+    """Owner of a canonical vertex's zone in the reference coupling layout."""
+    return 0 if size == 1 else 1 + zone % (size-1)
+
+
 class SurfaceTopology:
     """Map connected CGNS vertices to the smallest whole-mesh vertex ID."""
 
@@ -111,7 +116,7 @@ class SurfaceTopology:
 
     def node_owner(self, node, size):
         zone, _ = self.decode(node)
-        return 0 if size == 1 else 1 + zone % (size-1)
+        return coupling_owner(zone, size)
 
 
 def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checked, *, reference_faces=False):
@@ -136,7 +141,7 @@ def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checke
             if (zone.coordinates is not None) != (coordinate_owners[g] == rank):
                 raise RuntimeError("Surface coordinate payload differs from its declared zone owner")
             local_xyz = zone.coordinates is not None
-            owns_faces = (1 + g % (size-1) == rank if reference_faces and size > 1 else local_xyz)
+            owns_faces = (coupling_owner(g, size) == rank if reference_faces else local_xyz)
             for boundary in zone.boundaries:
                 key = zone.name, boundary.name
                 points = topology.point_range(g, boundary.point_range)

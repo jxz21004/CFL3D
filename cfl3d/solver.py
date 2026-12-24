@@ -1343,7 +1343,7 @@ class CFL3D:
         self._write_zones(lambda: flow_output(target, self._last_mesh, self._last_options, self._last_final_alpha))
         return (Path(str(target)+".x"), Path(str(target)+".q")) if target is not None else None
 
-    def _cgns_surface_groups(self):
+    def _cgns_surface_groups(self, *, include_user=False):
         families, zones, boundaries, qualified, numbered = {}, {}, {}, {}, {}
         for zone in self.mesh.zones:
             for boundary in zone.boundaries:
@@ -1370,7 +1370,11 @@ class CFL3D:
         for stem, members in numbered.items():
             boundaries.setdefault(stem, set()).update(members)
         # 同名时以 Family 为准，其次 zone、BC；完整 zone/BC 路径始终可用。
-        return {**boundaries, **zones, **families, **qualified}
+        base = {**boundaries, **zones, **families, **qualified}
+        if include_user:
+            for name, members in self._group_definitions.items():
+                base[name] = set().union(*(base[member] for member in members))
+        return base
 
     def addGroups(self, groups):
         """Add {new_name: [CGNS group names, ...]}; union overlapping surfaces once."""

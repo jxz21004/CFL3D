@@ -2112,6 +2112,45 @@ reference storage required by IDWarp is owned by IDWarp, not added to the Fortra
 solver. The initial volume layout is shared by all warpers. The builder keeps
 the reference face order independent of the MPI volume partition.
 
+After `builder.initialize(comm)`, select parts of that reference surface
+using CGNS families, zones, boundary names, `zone/BC` paths or user groups
+defined through `CFL3DBuilder(..., groups=...)`. For a mesh with tail,
+elevator and fuselage families, use
+
+```python
+local_count = builder.get_number_of_nodes()
+tail_count = builder.get_number_of_nodes(groupName="htail")
+nodes = builder.get_tagged_indices(["htail", "elevator"])
+faces = builder.get_tagged_face_indices(["htail", "elevator"])
+surface = builder.get_surface_mesh(groups=["htail", "elevator", "fuselage"])
+tail_nodes, tail_faces = surface["groups"]["htail"]
+tail_xyz = surface["coordinates"][tail_nodes]
+tail_quads = surface["connectivity"][tail_faces]
+```
+
+`get_number_of_nodes()` counts locally owned nodes. With a group name, all
+ranks participate and each receives its own count. Shared nodes count once
+within a group union. The component returned by `get_mesh_coordinate_subsystem()`
+provides `mphys_get_surface_mesh()` for a flat copy of the local reference
+coordinates in `x_aero0_mesh` order, with three entries per node.
+
+Both index methods return sorted, unique, zero-based local rows for the
+union of the requested tags. Pass `-1` or `[-1]` for all rows. Selections are
+restricted to the builder's `group_name` surface. Known groups without any
+selected faces contribute nothing and unknown names raise `ValueError`.
+Node rows index the unflattened `(N, 3)` coordinate array. Face rows index
+the reference connectivity, whose entries are **global node IDs**. Some
+vertices may belong to other ranks. A rank can own nodes of a group even if
+it owns no faces in that group.
+
+Call tagged queries in the same order with the same names on every rank,
+including ranks with no local data. The builder caches requested rows and
+exchanges shared node IDs on the first node query for each group. It keeps
+the original reference partition throughout mesh updates. Calling
+`get_surface_mesh()` without groups returns a local independent copy.
+Supplying `groups` also returns separate copies of each group's node and
+face row arrays. These queries reuse setup data without reopening the grid.
+
 To use another warper, pass a factory as `warper`. The builder calls it on
 all ranks on the first changed target of each scenario. The factory receives
 the local solver mesh, the reference surface, the builder communicator and

@@ -16,6 +16,7 @@ from mphys import Builder, MPhysVariables
 
 from .. import CFL3D
 from ..solver import SolveFailure
+from ._surface_groups import SurfaceGroups
 
 SURFACE = MPhysVariables.Aerodynamics.Surface
 
@@ -37,6 +38,10 @@ class _Mesh(om.IndepVarComp):
         self.add_output(SURFACE.Mesh.COORDINATES,
                         val=self.options["coordinates"].ravel(), units="m",
                         distributed=True, tags=["mphys_coordinates"])
+
+    def mphys_get_surface_mesh(self):
+        """Return a flat copy of the local reference coordinates in mesh output order."""
+        return self.options["coordinates"].flatten()
 
 
 class _Session:
@@ -235,6 +240,7 @@ class CFL3DBuilder(Builder):
         self._sessions = {}
         self._active = None
         self.surface = None
+        self._surface_groups = None
 
     def initialize(self, comm):
         if self.surface is not None:
@@ -242,7 +248,9 @@ class CFL3DBuilder(Builder):
         self.comm = comm
         with CFL3D(options=self.options, comm=comm, boundary_overrides=self.boundary_overrides,
                    groups=self.groups) as solver:
-            self.surface = solver._surface_mesh(self.group_name, reference_faces=True)
+            surface = solver._surface_mesh(self.group_name, reference_faces=True)
+            self._surface_groups = solver._checked(lambda: SurfaceGroups(solver, surface))
+            self.surface = surface
 
     def _create_adapter(self, solver):
         """Bind one warper to the scenario's volume layout and reference surface."""
@@ -279,8 +287,45 @@ class CFL3DBuilder(Builder):
             self._sessions[name] = _Session(self, name)
         return self._sessions[name]
 
-    def get_number_of_nodes(self):
-        return len(self.surface["node_ids"])
+    def get_number_of_nodes(self, groupName=None):
+        """Count locally owned reference nodes. A named group query is collective."""
+        index = self._reference_groups()
+        if groupName is None:
+            return len(self.surface["node_ids"])
+        return index.node_count(groupName)
+
+    def _reference_groups(self):
+        if self._surface_groups is None:
+            raise RuntimeError("Call builder.initialize(comm) first")
+        return self._surface_groups
+
+    def get_tagged_indices(self, tags):
+        """Collectively return sorted unique local node rows for the union of tags.
+
+        Use CGNS names or user groups. -1 or [-1] selects the whole coupling
+        surface. Rows index the (N, 3) coordinate array before flattening.
+        """
+        return self._reference_groups().indices(tags)
+
+    def get_tagged_face_indices(self, tags):
+        """Collectively select local reference connectivity rows with the same tags."""
+        return self._reference_groups().indices(tags, faces=True)
+
+    def get_surface_mesh(self, groups=None):
+        """Copy the reference surface, optionally with per-group local row arrays.
+
+        Supply the same group names on every rank for a collective query.
+        Each groups[name] pair contains (node_rows, face_rows). Connectivity
+        always uses global node IDs. Omitting groups gives a local copy.
+        """
+        index = self._reference_groups()
+        selections = index.groups(groups) if groups is not None else None
+        surface = dict(self.surface)
+        for key in ("coordinates", "node_ids", "node_owners", "connectivity", "face_ids", "units"):
+            surface[key] = surface[key].copy()
+        if selections is not None:
+            surface["groups"] = selections
+        return surface
 
     def get_ndof(self):
         return 3

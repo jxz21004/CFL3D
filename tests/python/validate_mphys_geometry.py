@@ -1,4 +1,10 @@
-"""Run directly or with mpirun -np 3 to check one adapter per fixed partition."""
+"""Check reference groups and one adapter per fixed partition.
+
+Requires mpi4py, OpenMDAO, MPhys, the CFL3D native extension and CGNS bridge.
+From the repository root, run with PYTHONPATH=. mpirun -np 3 python
+tests/python/validate_mphys_geometry.py --warper cfl3d. The idwarp option
+also requires IDWarp.
+"""
 import argparse
 from pathlib import Path
 import tempfile
@@ -20,6 +26,34 @@ def unequal_boxes():
     for bc in second.boundaries:
         bc.point_range[1, bc.point_range[1] == 9] = 17
     return mesh
+
+
+def check_groups(builder, comm):
+    mesh = builder.get_mesh_coordinate_subsystem()
+    xyz = mesh.mphys_get_surface_mesh()
+    assert xyz.shape == (3 * builder.get_number_of_nodes(),)
+    np.testing.assert_array_equal(xyz, builder.surface["coordinates"].ravel())
+    if comm.size > 1:
+        with np.testing.assert_raises_regex(ValueError, "match on all ranks"):
+            builder.get_tagged_indices(["zone0" if comm.rank == 0 else "zone1"])
+    zone1_count = builder.get_number_of_nodes(groupName="zone1")
+    ref = builder.get_surface_mesh(groups=["zone0", "zone1"])
+    assert zone1_count == len(ref["groups"]["zone1"][0])
+    for zone in ("zone0", "zone1"):
+        nodes, faces = ref["groups"][zone]
+        # Independent oracle for this tiny fixture, including off-rank edges.
+        expected_faces = [i for i, key in enumerate(ref["face_keys"]) if key[0] == zone]
+        selected_ids = np.unique(np.concatenate(comm.allgather(ref["connectivity"][expected_faces].ravel())))
+        expected_nodes = np.flatnonzero(np.isin(ref["node_ids"], selected_ids))
+        np.testing.assert_array_equal(faces, expected_faces)
+        np.testing.assert_array_equal(nodes, expected_nodes)
+        np.testing.assert_array_equal(builder.get_tagged_indices([zone]), nodes)
+        np.testing.assert_array_equal(builder.get_tagged_face_indices([zone]), faces)
+    if comm.size == 3:
+        # Rank 1 owns the nine nodes along the joint, but no zone1 faces.
+        nodes, faces = ref["groups"]["zone1"]
+        assert len(nodes) == (0, 9, 144)[comm.rank]
+        assert len(faces) == (0, 0, 128)[comm.rank]
 
 
 def run(comm, root, warper):
@@ -48,6 +82,7 @@ def run(comm, root, warper):
     original = builder.surface['coordinates'].copy()
     target = original.copy()
     try:
+        check_groups(builder, comm)
         with patch.object(builder, '_create_adapter', wraps=builder._create_adapter) as create, \
              patch.object(session, '_warp', wraps=session._warp) as warp:
             for cycle, (scale, calls, updates) in enumerate(
