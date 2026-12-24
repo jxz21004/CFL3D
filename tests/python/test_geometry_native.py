@@ -10,6 +10,49 @@ from test_resident_native import native_session, readout
 
 
 class GeometryNativeTests(unittest.TestCase):
+    def test_initial_coordinates_match_predeformed_input(self):
+        from cfl3d import CFL3D
+        config = dict(iterations=1, multigrid_levels=3, mesh_sequence=True,
+                      coarse_grid_iterations=2, multigrid_cycle=2, turbulence='sa',
+                      cfl=1., writevolumesolution=False, writeTecplotSurfaceSolution=False,
+                      progress=False)
+        for resident in (False, True):
+            with self.subTest(resident=resident), tempfile.TemporaryDirectory() as tmp:
+                config['resident'] = resident
+                mesh = grouped_plate()
+                for zone in mesh.zones:
+                    zone.coordinates[..., 2] *= 1.01
+                with CFL3D(mesh, config, comm=None) as reference:
+                    expected = reference.solve(output_directory=Path(tmp)/'reference')
+                with CFL3D(grouped_plate(), config, comm=None) as solver:
+                    xyz = solver.getVolumeCoordinates()
+                    broken = xyz.copy()
+                    broken[0, 0] = np.nan
+                    with self.assertRaises(ValueError):
+                        solver.setVolumeCoordinates(broken)
+                    broken = xyz.copy()
+                    broken[:np.prod(mesh.zones[0].dimensions), 0] += .01
+                    with self.assertRaisesRegex(ValueError, 'interface'):
+                        solver.setVolumeCoordinates(broken)
+                    np.testing.assert_array_equal(solver.getVolumeCoordinates(), xyz)
+                    xyz[:, 2] *= 1.01
+                    solver.setVolumeCoordinates(xyz)
+                    xyz[:] = np.nan
+                    np.testing.assert_array_equal(solver.getVolumeCoordinates(),
+                                                  VolumeMeshLayout(mesh).coordinates(mesh))
+                    result = solver.solve(output_directory=Path(tmp)/'actual')
+                    self.assertEqual(result.start_mode, 'cold')
+                    np.testing.assert_array_equal(result.history, expected.history)
+                    for name in result.fields:
+                        np.testing.assert_array_equal(result.fields[name], expected.fields[name])
+                    if resident:
+                        info = solver.getRuntimeInfo()
+                        self.assertEqual((info['startup_cycles'], info['fine_cycles']), (4, 1))
+                        self.assertEqual((info['initializations'], info['geometry_updates']), (1, 0))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'paused resident'):
+                            solver.setVolumeCoordinates(solver.getVolumeCoordinates())
+
     def test_refresh_preserves_flow_and_workspace(self):
         mesh = grouped_plate()
         xyz = VolumeMeshLayout(mesh).coordinates(mesh)

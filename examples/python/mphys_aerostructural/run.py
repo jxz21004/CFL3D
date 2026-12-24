@@ -88,8 +88,8 @@ def parse_args():
             if not path.is_file():
                 parser.error(f"Missing {key}: {path}")
             setattr(args, key, path)
-    if args.cfd_iterations < 2 or args.coupling_iterations < 1:
-        parser.error("Require at least 2 fine cycles per exchange and 1 coupling exchange")
+    if args.cfd_iterations < 1 or args.coupling_iterations < 1:
+        parser.error("Require at least 1 fine cycle per exchange and 1 coupling exchange")
     if not 0.002 <= args.thickness <= 0.05:
         parser.error("Require shell thickness within [0.002, 0.05] m")
     # Reject incompatible meshes before launching native coarse-grid startup.

@@ -2133,44 +2133,50 @@ class CFL3D:
                 self._resident_context = None
             raise
         if self._pending_geometry is not None:
-            for zone in self.mesh.zones:
-                if zone.coordinates is not None:
-                    zone.coordinates = self._pending_geometry[zone.name]
+            self._install_coordinates(self._pending_geometry)
             self._pending_geometry = None
         self._last_runtime_info = context.info()
         self._progress(f"Native solve finished: {len(values[1])} new cycles; results extracted")
         return context.arrays, values
+
+    def _install_coordinates(self, coordinates):
+        for zone in self.mesh.zones:
+            if zone.coordinates is not None:
+                zone.coordinates = coordinates[zone.name]
 
     def getVolumeCoordinates(self):
         """Return owned current coordinates (N,3), metres, CGNS i-fastest order.
 
         No reference grid is saved. The caller may retain this independent copy
         as x0. Re-fetch after the first solve, which may change zone ownership.
-        Pending coordinates are not installed until the next successful solve.
+        Initial coordinates are visible immediately. Resident updates become
+        visible after the next successful solve.
         """
         from .mesh import VolumeMeshLayout
         return self._checked(lambda: VolumeMeshLayout(self.mesh).coordinates(self.mesh))
 
     def setVolumeCoordinates(self, coordinates):
-        """Stage absolute owned coordinates for a resident steady continuation.
+        """Set absolute owned coordinates before startup or for steady continuation.
 
-        Collective within comm. Topology, block ownership and vertex order must
-        remain unchanged. Native geometry is refreshed once at the next solve
-        boundary; q and turbulence remain warm initial guesses. No grid file is
-        written. This API currently requires an already paused resident solver.
+        Collective within comm. Use the current getVolumeCoordinates() order.
+        Before the first solve, install the validated input immediately so all
+        startup levels use it. After startup, a paused resident solver stages
+        the update until the next solve, retaining flow and turbulence. No grid
+        file is written. Recheck block ownership after the first solve.
         """
         from .mesh import VolumeMeshLayout
         self._check_resident_members()
         def prepare():
-            if self._resident_context is None or not self._resident_context.info()['paused']:
-                raise RuntimeError("Coordinate updates require a paused resident solver")
+            context = self._resident_context
+            if (context is None and self._solve_counter) or (context is not None and not context.info()['paused']):
+                raise RuntimeError("After the first solve, coordinate updates require a paused resident solver")
             layout = VolumeMeshLayout(self.mesh)
             pending = layout.unpack(coordinates)
             changed = any(not np.array_equal(pending[z.name], z.coordinates)
                           for z in self.mesh.zones if z.coordinates is not None)
             # Native geometry may be partially overwritten after failure. Even
             # the last accepted Python coordinates must be staged again.
-            return pending, changed or self._resident_context.failure is not None
+            return pending, changed or (context is not None and context.failure is not None)
         pending, changed = self._checked(prepare)
         if self.comm is not None:
             changed = any(self.comm.allgather(changed))
@@ -2178,6 +2184,9 @@ class CFL3D:
             from .mesh._interface_validation import validate_interfaces
             owners = self._mesh_owners if self.comm is not None else (0,)*len(self.mesh.zones)
             validate_interfaces(self.mesh, pending, owners, self.comm, self._checked)
+            if self._resident_context is None:
+                self._install_coordinates(pending)
+                return self
         self._pending_geometry = pending if changed else None
         return self
 

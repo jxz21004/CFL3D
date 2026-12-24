@@ -1,6 +1,6 @@
 # Python interface reference
 
-This document describes the development tree after **0.3.3**, native interface version **23**.
+This document describes CFL3D **0.3.4**, native interface version **23**.
 Sections marked "after 0.2.0" are included in 0.3.0 but absent from the `v0.2.0`
 tag. Experimental features retain their documented limitations.
 For the project motivation, requirements, and build commands, see the
@@ -1600,15 +1600,19 @@ adapter = IDWarpAdapter(warper, solver.mesh, surface, comm=solver.comm)
 # Optional reference storage, owned by this application; omit for plain CFD.
 x0 = adapter.layout.coordinates(solver.mesh)
 
-surface["coordinates"] += displacement  # metres, in getSurfaceMesh node order
-new_coordinates = adapter.warp(surface)  # local absolute coordinates, (N, 3)
-zone_coordinates = adapter.layout.unpack(new_coordinates)
+# Keep the original reference surface for any later repartition.
+target = dict(surface, coordinates=surface["coordinates"] + displacement)
+new_coordinates = adapter.warp(target)  # local absolute coordinates, (N, 3)
+solver.setVolumeCoordinates(new_coordinates)
+solver.solve(final=False)
 ```
 
-The adapter stages coordinates only. To apply them to an already initialized
-resident solver, use `solver.setVolumeCoordinates(new_coordinates)` followed by
-`solver.solve()`. Build the adapter **after the initial solve**, once native zone
-ownership is known. Never assign arrays directly to an active solver's mesh.
+Supply `displacement` in metres in `getSurfaceMesh()` node order. This works
+before the first solve and during a paused resident session. For repeated
+updates, set `resident=True`. If native load balancing changes zone
+ownership, construct a fresh adapter using the new volume layout and the
+original surface paired with the same IDWarp reference grid. The MPhys builder
+handles this automatically.
 
 Volume vertices follow CGNS zone order and i-fastest ordering within each zone,
 with interleaved x/y/z components for IDWarp. Block-interface copies remain
@@ -1667,7 +1671,7 @@ per-zone configuration examples. Example using native FMEM:
 ```python
 from cfl3d.mesh import CFL3DMeshAdapter
 
-# Create after the first resident solve establishes zone ownership.
+# Use the current zone ownership. Rebuild after any repartition.
 surface = solver.getSurfaceMesh()
 adapter = CFL3DMeshAdapter(
     solver.mesh, surface, comm=solver.comm,
@@ -1871,7 +1875,7 @@ an error, not silently clipped. There is a native limit of 500 indices per axis.
 
 ##### Control-point configuration examples
 
-Construct the adapter after the first resident solve establishes ownership.
+Construct the adapter for the current partition and rebuild it if ownership changes.
 All ranks in `solver.comm` must participate and supply consistent control
 settings for all zones, including zones whose coordinates are owned elsewhere.
 The following are alternative configurations; choose one.
@@ -1972,19 +1976,31 @@ see the [adapter reference](#native-cfl3d-deformation-adapter-api-22-experimenta
 
 ### Resident coordinate updates (experimental, native API 18)
 
+In 0.3.4 both solver modes accept absolute coordinates before the first solve.
+All ranks participate, including ranks with no owned vertices. The setter
+checks shape, finite values and point-matched interfaces, then immediately
+installs a copy in the current `VolumeMeshLayout` order. Initial geometry is
+visible to the getters and goes through normal native initialization, including
+any coarse-grid startup. The `geometry_updates` counter starts at zero.
+
 ```python
-# All solver.comm ranks execute these calls. resident=True is required.
-solver.solve(final=False)  # initialize native ownership and flow once
-x = solver.getVolumeCoordinates()  # owned vertices, (N,3), metres
-# x0 = x.copy()  # optional: only the application decides to retain a reference
-x[:, 2] *= 1.01  # example; use an external mesh warper for actual deformation
-solver.setVolumeCoordinates(x)
-solver.solve()  # refresh geometry once, then advance the existing flow
+from cfl3d import CFL3D
+
+with CFL3D(options={"input_grid": "wing.cgns", "resident": True}) as solver:
+    x = solver.getVolumeCoordinates()  # owned (N, 3) vertices in metres
+    x[:, 2] *= 1.01  # example initial deformation
+    solver.setVolumeCoordinates(x)
+    solver.solve(final=False)  # first iteration on the deformed mesh
+
+    # Native load balancing may have moved zones to other ranks.
+    x = solver.getVolumeCoordinates()
+    x[:, 2] *= 1.001
+    solver.setVolumeCoordinates(x)
+    solver.solve()  # refresh geometry and continue the existing flow
 ```
 
-The setter accepts absolute coordinates in `VolumeMeshLayout` order. It validates
-finite values, shape, and point-matched interface coordinates across MPI ranks.
-It stages copies without changing current coordinates or old result snapshots.
+After the first solve, coordinate updates require a paused resident context.
+The setter stages copies without changing current coordinates or old results.
 The next solve updates all native grid levels, metrics, volumes and wall
 distances; the normal iteration routines update boundary ghost states. It skips
 flow/turbulence initialization, mesh-file reads, repartitioning and coarse-to-fine
@@ -1999,8 +2015,8 @@ coordinate staging buffers are released after application. `close()` discards
 pending coordinates; `resetFlow()` also closes the context. Apply or cancel a
 pending update before changing options that require a cold initialization.
 
-Current scope is steady, fixed-topology, point-matched grids with an already
-paused resident context. The adapter must be rebuilt after any ownership change.
+Current scope is steady, fixed-topology, point-matched grids. Rebuild the
+adapter after any ownership change.
 This is not an ALE/unsteady moving-grid interface. Native metric/volume checks
 still apply. API 18 introduced collective expected geometry failures; API 20
 allows a new coordinate submission to retry while retaining the flow. Native
@@ -2091,17 +2107,26 @@ reference storage required by IDWarp is owned by IDWarp, not added to the Fortra
 solver. Stable node ownership keeps OpenMDAO vector sizes fixed after the native
 block partition changes.
 
-The first evaluation runs any configured coarse-grid startup and spends one
-fine-grid cycle on the input grid because
-`setVolumeCoordinates()` currently requires an initialized resident context.
-It then warps to the supplied absolute surface and spends the remaining
-`iterations - 1` cycles on the updated mesh. Initialization is included in the
-first evaluation's fine-grid budget; that budget must be at least two cycles.
-Coarse startup is additional and runs once per scenario. Subsequent chunks
-continue the configured multigrid correction without repeating startup.
-Subsequent coupling evaluations retain the flow and refresh geometry only when
-coordinates change. Geometry failures raise OpenMDAO `AnalysisError`. Changes to
-alpha during an active session are rejected; set it before entering the scenario.
+The first evaluation applies the supplied surface before starting CFD. Any
+configured coarse-grid startup runs once on that geometry. All `iterations`
+fine-grid cycles run on the target mesh, including when `iterations=1`.
+Subsequent evaluations retain the flow and continue multigrid correction.
+The builder compares each target exactly with the last successfully applied
+surface input across all ranks. Identical targets skip the warper and geometry
+refresh while CFD continues. If native zone ownership changes, the next
+deformation rebuilds the adapter using the new volume partition.
+
+Resident geometry update failures raise OpenMDAO `AnalysisError`. Initial mesh
+quality checks follow the normal native startup path. Changes to alpha during
+an active session are rejected. Set it before entering the scenario.
+
+To exercise first deformation, zone redistribution and repeated targets on
+two unequal blocks, run both adapter checks with the optional dependencies installed.
+
+```bash
+PYTHONPATH=. mpirun -np 3 python tests/python/validate_mphys_geometry.py --warper idwarp
+PYTHONPATH=. mpirun -np 3 python tests/python/validate_mphys_geometry.py --warper cfl3d
+```
 
 Scenarios run sequentially on a communicator. The post component finalizes the
 latest solution and closes the native workspace before the next scenario starts.

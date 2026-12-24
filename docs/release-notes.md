@@ -1,6 +1,18 @@
 # Release notes
 
-## Unreleased
+## 0.3.4 — Initial mesh deformation and multigrid controls
+
+Native interface version **23**.
+
+- Added initial `setVolumeCoordinates()` support for both solver modes. The
+  supplied grid drives coarse startup and the first fine-grid cycle. Later
+  updates continue to require a paused resident solver.
+- MPhys now accepts a single fine-grid cycle per evaluation. It applies the
+  first target before solving, skips repeated targets across MPI ranks and
+  rebuilds the adapter on demand after native zone redistribution.
+- Fine-grid history counts exclude startup cycles. Fixed-budget results can
+  change for an initially deformed surface because the entire budget now runs
+  on the requested grid.
 
 - Exposed native coarse-grid correction smoothing through `correction_smoothing`
   and `correction_smoothing_factor`. Smoothing remains off by default.

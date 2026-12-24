@@ -49,17 +49,36 @@ class _Session:
         self.force_summary = None
         self.alpha = None
         self.history = []
-        self.cycles = 0
+        self._last_target = None
 
     def _check_result(self, result):
         if isinstance(result, SolveFailure):
             raise om.AnalysisError(f"CFL3D geometry/solve failure: {result}")
 
+    def _warp(self, target):
+        b = self.builder
+        solver = self.solver
+        if self.adapter is None:
+            # The builder owns a fixed surface partition. IDWarp needs this
+            # original surface paired with the original CGNS volume even when
+            # native load balancing has changed the solver's volume partition.
+            if b.warper == "idwarp":
+                from idwarp import USMesh
+                from ..mesh import IDWarpAdapter
+                warper = USMesh(options=b.mesh_options, comm=b.comm)
+                self.adapter = IDWarpAdapter(warper, solver.mesh, b.surface, solver.comm)
+            else:
+                from ..mesh import CFL3DMeshAdapter
+                self.adapter = CFL3DMeshAdapter(
+                    solver.mesh, b.surface, solver.comm,
+                    boundary_overrides=b.boundary_overrides, **b.mesh_options,
+                )
+        return self.adapter.warp(dict(b.surface, coordinates=target))
+
     def advance(self, coordinates, alpha):
         b = self.builder
         self.loads = self.functions = None
         self.force_summary = None
-        initialized_cycles = 0
         # Native COMMON state permits one resident owner per process. Scenarios
         # finish/close in post-processing; interleaving unfinished ones is an error.
         if b._active not in (None, self):
@@ -67,65 +86,50 @@ class _Session:
         if self.solver is None:
             options = b._scenario_options(self.name)
             options["alpha"] = alpha
-            cycle_budget = options["iterations"]
-            if cycle_budget < 2:
-                raise ValueError("The first MPhys evaluation needs at least two CFD cycles (initialization + update)")
-            options["iterations"] = 1
             self.solver = CFL3D(options=options, comm=b.comm,
                                 boundary_overrides=b.boundary_overrides, groups=b.groups)
             b._active = self
             self.alpha = alpha
-            # Existing public coordinate updates require a paused resident context.
-            self._check_result(self.solver.solve(final=False))
-            initialized_cycles = 1
             self.history = []
-            self.cycles = 0
-            self.solver.setOptions({"iterations": cycle_budget})
             surface = self.solver.getSurfaceMesh(b.group_name)
             self.solver._checked(lambda: np.testing.assert_array_equal(surface["node_ids"], b.surface["node_ids"]))
-            if b.warper == "idwarp":
-                from idwarp import USMesh
-                from ..mesh import IDWarpAdapter
-                warper = USMesh(options=b.mesh_options, comm=b.comm)
-                self.adapter = IDWarpAdapter(warper, self.solver.mesh, surface, self.solver.comm)
-            else:
-                from ..mesh import CFL3DMeshAdapter
-                self.adapter = CFL3DMeshAdapter(
-                    self.solver.mesh, surface, self.solver.comm,
-                    boundary_overrides=b.boundary_overrides, **b.mesh_options,
-                )
+            self._last_target = surface["coordinates"]
         elif alpha != self.alpha:
             raise om.AnalysisError("Changing alpha within an active CFL3D coupling session is unsupported; finish it first")
 
-        surface = self.solver.getSurfaceMesh(b.group_name)
-        target = np.asarray(coordinates).reshape(-1, 3)
+        solver = self.solver
+
         def validate():
-            if np.iscomplexobj(target) or target.shape != surface["coordinates"].shape or not np.isfinite(target).all():
+            target = np.asarray(coordinates).reshape(-1, 3)
+            if np.iscomplexobj(target) or target.shape != b.surface["coordinates"].shape or not np.isfinite(target).all():
                 raise ValueError("CFL3D coupling coordinates must be finite real owned (N,3) values")
-        self.solver._checked(validate)
-        changed = not np.array_equal(target, surface["coordinates"])
-        if self.solver.comm is not None:
-            changed = any(self.solver.comm.allgather(changed))
+            return target
+
+        target = solver._checked(validate)
+        # Compare exact upstream inputs. Extracting the surface from the warped
+        # volume can introduce roundoff and trigger a redundant deformation.
+        changed = self._last_target is None or not np.array_equal(target, self._last_target)
+        owners = None
+        if solver.comm is not None:
+            changed = any(solver.comm.allgather(changed))
+            owners = solver._mesh_owners
         if changed:
-            surface["coordinates"] = target.copy()
-            candidate = self.adapter.warp(surface)
-            self.solver.setVolumeCoordinates(candidate)
-        cycle_budget = self.solver.options.iterations
-        self.solver.setOptions({"iterations": cycle_budget - initialized_cycles})
-        try:
-            result = self.solver.solve(final=False)
-            self._check_result(result)
-        finally:
-            self.solver.setOptions({"iterations": cycle_budget})
-        self.cycles += initialized_cycles + len(result.history)
+            solver.setVolumeCoordinates(self._warp(target))
+            self._last_target = None  # A failed update requires a fresh submission.
+        result = solver.solve(final=False)
+        self._check_result(result)
+        if owners is not None and owners != solver._mesh_owners:
+            self.adapter = None  # Rebind lazily on the next actual deformation.
+        if changed:
+            self._last_target = target.copy()
         self.loads = self.solver.getSurfaceForces(b.group_name)
         values = self.solver.getSolution(b.group_name)
         prefix = "" if b.group_name is None else b.group_name + "_"
         self.functions = {name: values[prefix + key] for name, key in
                           (("cl", "CL"), ("cd", "CD"), ("lift", "L"), ("drag", "D"))}
-        record = dict(coupling_evaluation=len(self.history)+1, cfd_cycles=self.cycles,
+        runtime = solver.getRuntimeInfo()
+        record = dict(coupling_evaluation=len(self.history)+1, cfd_cycles=int(runtime["fine_cycles"]),
                       residual=float(result.history[-1, 0]), **self.functions)
-        runtime = self.solver.getRuntimeInfo()
         record.update(startup_cycles=int(runtime["startup_cycles"]),
                       total_cycles=int(runtime["cycles"]),
                       initializations=int(runtime["initializations"]))
@@ -165,6 +169,7 @@ class _Session:
             self.solver.close()
             self.solver = None
             self.adapter = None
+            self._last_target = None
         if self.builder._active is self:
             self.builder._active = None
 
@@ -211,7 +216,7 @@ class CFL3DBuilder(Builder):
     """Forward-only MPhys builder, with sequential resident scenario lifetimes.
 
     options/scenario_options use CFL3D option names, not ADflow option names.
-    IDWarp is loaded only on first solve. Its mesh_options use USMesh names.
+    IDWarp is loaded on first deformation. Its mesh_options use USMesh names.
     warper='cfl3d' instead accepts CFL3DMeshAdapter keyword options.
     Call close() collectively in a finally block, including on analysis failures.
     """

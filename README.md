@@ -4,11 +4,12 @@ A Python interface to the NASA CFL3D V6 structured-grid CFD solver, using NumPy
 f2py to call the Fortran core in the same process. The package supports serial
 execution and the native MPI host/worker path.
 
-Python package version: **0.3.3**. The development tree requires native API **23**.
+Python package version **0.3.4** requires native API **23**.
 
-Version 0.3.3 adds forward-only MPhys aeroelastic coupling and a reproducible
-L2 example using IDWarp or CFL3D mesh deformation. It also updates control-point
-selection, native boundary constraints and FMEM solver options. See the
+Version 0.3.4 accepts [deformed volume coordinates](docs/python-wrapper.md#resident-coordinate-updates-experimental-native-api-18)
+before the first solve. MPhys applies the first surface target before coarse-grid
+startup and skips mesh deformation for repeated targets. This release also
+exposes optional coarse-grid correction smoothing. See the
 [MPhys interface and example](docs/python-wrapper.md#mphys-static-aeroelastic-analysis-experimental-forward-only),
 [adapter reference](docs/python-wrapper.md#native-cfl3d-deformation-adapter-api-22-experimental),
 [control-point selection guide](docs/python-wrapper.md#control-point-selection),
