@@ -59,20 +59,7 @@ class _Session:
         b = self.builder
         solver = self.solver
         if self.adapter is None:
-            # The builder owns a fixed surface partition. IDWarp needs this
-            # original surface paired with the original CGNS volume even when
-            # native load balancing has changed the solver's volume partition.
-            if b.warper == "idwarp":
-                from idwarp import USMesh
-                from ..mesh import IDWarpAdapter
-                warper = USMesh(options=b.mesh_options, comm=b.comm)
-                self.adapter = IDWarpAdapter(warper, solver.mesh, b.surface, solver.comm)
-            else:
-                from ..mesh import CFL3DMeshAdapter
-                self.adapter = CFL3DMeshAdapter(
-                    solver.mesh, b.surface, solver.comm,
-                    boundary_overrides=b.boundary_overrides, **b.mesh_options,
-                )
+            self.adapter = b._create_adapter(solver)
         return self.adapter.warp(dict(b.surface, coordinates=target))
 
     def advance(self, coordinates, alpha):
@@ -217,7 +204,9 @@ class CFL3DBuilder(Builder):
 
     options/scenario_options use CFL3D option names, not ADflow option names.
     IDWarp is loaded on first deformation. Its mesh_options use USMesh names.
-    warper='cfl3d' instead accepts CFL3DMeshAdapter keyword options.
+    warper='cfl3d' accepts CFL3DMeshAdapter keyword options. A callable
+    warper(mesh, surface, comm, **mesh_options) creates a custom adapter.
+    Its warp(surface) returns absolute owned coordinates in metres.
     Call close() collectively in a finally block, including on analysis failures.
     """
 
@@ -231,8 +220,8 @@ class CFL3DBuilder(Builder):
             raise ValueError("CFL3DBuilder requires options['input_grid']")
         self.options["input_grid"] = str(Path(self.options["input_grid"]).resolve())
         self.options["output_directory"] = str(Path(self.options.get("output_directory", "cfl3d-output")).resolve())
-        if warper not in ("idwarp", "cfl3d"):
-            raise ValueError("warper must be 'idwarp' or 'cfl3d'")
+        if not callable(warper) and warper not in ("idwarp", "cfl3d"):
+            raise ValueError("warper must be 'idwarp', 'cfl3d' or an adapter factory")
         self.warper = warper
         self.mesh_options = deepcopy(mesh_options or {})
         if warper == "idwarp":
@@ -253,8 +242,25 @@ class CFL3DBuilder(Builder):
         self.comm = comm
         with CFL3D(options=self.options, comm=comm, boundary_overrides=self.boundary_overrides,
                    groups=self.groups) as solver:
-            self.surface = solver.getSurfaceMesh(self.group_name)
-        # Only owned reference surface coordinates are retained here for MPhys x0.
+            self.surface = solver._surface_mesh(self.group_name, reference_faces=True)
+
+    def _create_adapter(self, solver):
+        """Bind one warper to the scenario's volume layout and reference surface."""
+        if callable(self.warper):
+            def create():
+                adapter = self.warper(solver.mesh, self.surface, self.comm, **self.mesh_options)
+                if not callable(getattr(adapter, "warp", None)):
+                    raise TypeError("A warper factory must return an adapter with warp(surface)")
+                return adapter
+            return solver._checked(create)
+        if self.warper == "idwarp":
+            from idwarp import USMesh
+            from ..mesh import IDWarpAdapter
+            warper = USMesh(options=self.mesh_options, comm=self.comm)
+            return IDWarpAdapter(warper, solver.mesh, self.surface, solver.comm)
+        from ..mesh import CFL3DMeshAdapter
+        return CFL3DMeshAdapter(solver.mesh, self.surface, solver.comm,
+                                boundary_overrides=self.boundary_overrides, **self.mesh_options)
 
     def _scenario_options(self, name):
         options = dict(self.options)

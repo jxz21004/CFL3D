@@ -530,9 +530,13 @@ c***********************************************************************
 c
 #if defined DIST_MPI
          ierrflg = -1
+#ifdef PYTHON_API
+         call py_expand_partition(ngrid,nblg,ncgg,mblk2nd)
+#else
          call compg2n(nblock,ngrid,ncgg,nblg,idimg,jdimg,kdimg,
      .                nblcg,nnodes,iwork,myid,myhost,mblk2nd,
      .                mycomm,maxgr,maxbl,ierrflg,ibufdim,nbuf,bou,nou)
+#endif
          do iii = 1,maxbl*3
             iwork(iii) = 0
          end do

@@ -4,12 +4,15 @@ A Python interface to the NASA CFL3D V6 structured-grid CFD solver, using NumPy
 f2py to call the Fortran core in the same process. The package supports serial
 execution and the native MPI host/worker path.
 
-Python package version **0.3.4** requires native API **23**.
+Python package version **0.3.5** requires native API **24**.
+MPI solves now establish zone ownership before the first mesh deformation.
+Mesh adapters can use the final partition from their first call. The
+[MPhys builder](docs/python-wrapper.md#mphys-static-aeroelastic-analysis-experimental-forward-only)
+also accepts a custom adapter factory.
 
-Version 0.3.4 accepts [deformed volume coordinates](docs/python-wrapper.md#resident-coordinate-updates-experimental-native-api-18)
+Both solver modes accept [deformed volume coordinates](docs/python-wrapper.md#resident-coordinate-updates-experimental-native-api-18)
 before the first solve. MPhys applies the first surface target before coarse-grid
-startup and skips mesh deformation for repeated targets. This release also
-exposes optional coarse-grid correction smoothing. See the
+startup and skips mesh deformation for repeated targets. See the
 [MPhys interface and example](docs/python-wrapper.md#mphys-static-aeroelastic-analysis-experimental-forward-only),
 [adapter reference](docs/python-wrapper.md#native-cfl3d-deformation-adapter-api-22-experimental),
 [control-point selection guide](docs/python-wrapper.md#control-point-selection),
@@ -127,8 +130,8 @@ python -c "from cfl3d import _native; print('native API:', _native.py_api_versio
 python -c "from cfl3d._cgns_native import library; print('CGNS has HDF5:', library().has_hdf5)"
 ```
 
-Rebuild both extensions for API `23` and restart existing Python processes.
-The 0.3.3 release uses API `22`, 0.3.2 uses `21`, 0.3.1 uses `20`, 0.3.0 uses `18` and 0.2.0 uses `15`. A `False` HDF5 result still permits CGNS/ADF input;
+Rebuild both extensions for API `24` and restart existing Python processes.
+Release 0.3.4 uses API `23`, 0.3.3 uses `22`, 0.3.2 uses `21`, 0.3.1 uses `20`, 0.3.0 uses `18` and 0.2.0 uses `15`. A `False` HDF5 result still permits CGNS/ADF input;
 CGNS/HDF5 input requires a capable libcgns or h5py.
 
 ### Enable AVX2

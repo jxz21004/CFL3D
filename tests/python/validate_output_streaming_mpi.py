@@ -45,12 +45,11 @@ def run(comm, root):
     def selective_read(name, *args):
         if name == 'cg_coord_read':
             zone = args[2]-1
-            assert comm.rank == 1+zone % (comm.size-1), (comm.rank, zone)
             reads.append(zone)
         return original_call(name, *args)
     with patch.object(api, 'call', selective_read):
         solver = CFL3D(options={**options, 'output_directory': root/'mpi'}, comm=comm)
-    assert len(reads) == 3*sum(owner == comm.rank for owner in solver._mesh_owners)
+    assert sorted(reads) == [g for g, owner in enumerate(solver._mesh_owners) if owner == comm.rank for _ in range(3)]
 
     original_setup, original_gather = solver._native_arrays, solver._gather_mesh
     original_transfer = streaming.transfer_bytes

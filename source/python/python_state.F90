@@ -304,6 +304,18 @@ contains
     end do
   end subroutine
 
+  ! Both sizing and execution need a block map, including coarse blocks.
+  ! The Python interface supports non-embedded zones (igridc=0 in global.F).
+  subroutine py_expand_partition(ngrid,zone_blocks,coarse_counts,block_owners)
+    integer, intent(in) :: ngrid,zone_blocks(*),coarse_counts(*)
+    integer, intent(out) :: block_owners(*)
+    integer :: g,first
+    do g=1,ngrid
+      first=zone_blocks(g)
+      block_owners(first:first+coarse_counts(g))=py_zone_owners(g)
+    end do
+  end subroutine
+
   subroutine py_partition_results(zone_blocks,block_owners,rank)
     integer, intent(in) :: zone_blocks(*),block_owners(*),rank
     integer :: g,c,p,code
@@ -358,7 +370,7 @@ end module
 subroutine py_api_version(version)
   implicit none
   integer, intent(out) :: version
-  version=23
+  version=24
 end subroutine
 
 subroutine py_set_restart_controls(override_alpha)
@@ -525,16 +537,41 @@ subroutine py_abort(status)
   call py_abort_jump(status)
 end subroutine
 
-subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference,&
+! Plan on the host from metadata alone. compg2n balances finest blocks
+! only. Identity parent indices represent the non-embedded Python input.
+! All scratch data are local, independent of any active resident session.
+subroutine py_plan_partition(dims,workers,ngrid,owners,status)
+  implicit none
+  integer, intent(in) :: workers,ngrid,dims(3,ngrid)
+  integer, intent(out) :: owners(ngrid),status
+  integer :: g,blocks(ngrid),parents(ngrid),coarse(ngrid),work(ngrid,3)
+  integer :: ierr,nou(1)
+  character(120) :: bou(1,1)
+  owners=0
+  status=1
+  if (workers < 1 .or. workers > ngrid .or. any(dims < 2)) return
+  blocks=[(g,g=1,ngrid)]
+  parents=blocks
+  coarse=0
+  ierr=-1
+  nou=0
+  call compg2n(ngrid,ngrid,coarse,blocks,dims(1,:),dims(2,:),dims(3,:), &
+               parents,workers,work,0,0,owners,0,ngrid,ngrid,ierr,1,1,bou,nou)
+  if (any(owners < 1) .or. any(owners > workers)) return
+  status=0
+end subroutine
+
+subroutine py_configure(dims,owners,counts,bcs,bcdata,blocks,connections,flow,reference,&
                         time_control,run_control,mg,epsssc,smoothing,stages,keywords,scheme,flux,rkap,&
                         ngrid,nbc,nconn,mseq,npoints,ncells,status)
   use cfl3d_python_state
   implicit none
 #ifdef DIST_MPI
   include 'mpif.h'
-  integer :: rank,ierr
+  integer :: rank,ierr,nprocs
 #endif
   integer, intent(in) :: ngrid,nbc,nconn,mseq,npoints,ncells
+  integer, intent(in) :: owners(ngrid)
   integer, intent(in) :: dims(3,ngrid),counts(6,ngrid),bcs(8,nbc),blocks(7,ngrid)
   integer, intent(in) :: connections(10,2,nconn),run_control(8),mg(6),stages(4,mseq)
   real(8), intent(in) :: epsssc(3)
@@ -549,6 +586,15 @@ subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference
   end if
   if (py_resident_enabled) then
     status=3
+    return
+  end if
+#ifdef DIST_MPI
+  call MPI_Comm_size(py_comm,nprocs,ierr)
+  if (any(owners < 1) .or. any(owners >= nprocs)) then
+#else
+  if (any(owners /= 0)) then
+#endif
+    status=4
     return
   end if
   if (allocated(py_dims)) then
@@ -589,7 +635,7 @@ subroutine py_configure(dims,counts,bcs,bcdata,blocks,connections,flow,reference
   allocate(py_xyz(npoints,3))
 #endif
   allocate(py_q(0,5),py_offsets(ngrid),py_qoffsets(ngrid),py_zone_owners(ngrid))
-  py_zone_owners=0
+  py_zone_owners=owners
   py_xyz=0; py_q=0
   p=1; c=1
   do g=1,ngrid

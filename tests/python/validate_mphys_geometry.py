@@ -1,4 +1,4 @@
-"""Run directly or with mpirun -np 3 to exercise a first-solve ownership change."""
+"""Run directly or with mpirun -np 3 to check one adapter per fixed partition."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -35,13 +35,21 @@ def run(comm, root, warper):
     # Unnamed BC families confound IDWarp's automatic symmetry detection.
     planes = [[[0., 0., 0.], [0., 1., 0.]]]
     mesh_options = dict(symmetryPlanes=planes) if warper == 'idwarp' else {}
-    builder = CFL3DBuilder(options, warper=warper, mesh_options=mesh_options)
+    def custom_adapter(mesh, surface, comm, *, stride):
+        from cfl3d.mesh import CFL3DMeshAdapter
+        return CFL3DMeshAdapter(mesh, surface, comm, control_stride=stride)
+
+    if warper == 'custom':
+        mesh_options = dict(stride=4)
+    builder = CFL3DBuilder(options, warper=custom_adapter if warper == 'custom' else warper,
+                           mesh_options=mesh_options)
     builder.initialize(comm)
     session = builder._session('test')
     original = builder.surface['coordinates'].copy()
     target = original.copy()
     try:
-        with patch.object(session, '_warp', wraps=session._warp) as warp:
+        with patch.object(builder, '_create_adapter', wraps=builder._create_adapter) as create, \
+             patch.object(session, '_warp', wraps=session._warp) as warp:
             for cycle, (scale, calls, updates) in enumerate(
                     ((.001, 1, 0), (.001, 1, 0), (-.001, 2, 1), (0., 3, 2)), 1):
                 # Mutate the same upstream buffer as OpenMDAO would.
@@ -53,6 +61,7 @@ def run(comm, root, warper):
                 surface = solver.getSurfaceMesh()
                 def check():
                     assert np.isfinite(loads).all()
+                    assert create.call_count == 1
                     assert warp.call_count == calls
                     assert info['geometry_updates'] == updates
                     assert history['initializations'] == 1
@@ -60,7 +69,10 @@ def run(comm, root, warper):
                     assert history['startup_cycles'] == 4
                     assert history['total_cycles'] == 4 + cycle
                     if comm.size == 3:
-                        assert solver._mesh_owners != (1, 2)
+                        assert solver._mesh_owners == (2, 1)
+                        # Volume owners are balanced, reference faces retain file order.
+                        assert len(builder.surface['face_ids']) == (0, 64, 128)[comm.rank]
+                        assert len(surface['face_ids']) == (0, 128, 64)[comm.rank]
                     np.testing.assert_array_equal(builder.surface['coordinates'], original)
                     np.testing.assert_allclose(surface['coordinates'], target, rtol=0, atol=1e-12)
                 solver._checked(check)
@@ -73,7 +85,7 @@ def run(comm, root, warper):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--warper', choices=('idwarp', 'cfl3d'), default='idwarp')
+    parser.add_argument('--warper', choices=('idwarp', 'cfl3d', 'custom'), default='idwarp')
     args = parser.parse_args()
     comm = MPI.COMM_WORLD
     root = tempfile.TemporaryDirectory() if comm.rank == 0 else None

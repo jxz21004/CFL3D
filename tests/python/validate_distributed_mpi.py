@@ -50,8 +50,9 @@ def run(comm, directory, model, unequal=False, three_dimensional=False, y_up=Fal
     solver = CFL3D(mesh(), options, comm=comm)
     before_owners = solver._mesh_owners
     result = solver.solve(output_directory=directory/'mpi-first')
+    assert tuple(result.zone_owners.values()) == before_owners == solver._mesh_owners
     if unequal and comm.size == 3:
-        assert solver._mesh_owners != before_owners
+        assert before_owners == (2, 1)
 
     def check(result, reference):
         def local():

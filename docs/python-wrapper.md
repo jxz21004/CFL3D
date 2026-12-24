@@ -1,6 +1,6 @@
 # Python interface reference
 
-This document describes CFL3D **0.3.4**, native interface version **23**.
+This document describes CFL3D **0.3.5**, native interface version **24**.
 Sections marked "after 0.2.0" are included in 0.3.0 but absent from the `v0.2.0`
 tag. Experimental features retain their documented limitations.
 For the project motivation, requirements, and build commands, see the
@@ -836,8 +836,14 @@ from the host using the existing MPI path.
 zone, `zone.coordinates is None`; `zone.dimensions` is still available. Local
 coordinates use their usual `(ni,nj,nk,3)` shape. Edit coordinates only on their
 owner, and retain array dimensions. Use `input_grid` to replace the discretization.
-Before the first native solve, coordinates have an initial placement; afterward
-they follow `result.zone_owners`. Historical geometry snapshots are also local.
+The Python MPI interface calls the original `compg2n` using the ordered finest
+zone dimensions and the worker count. The host broadcasts the resulting zone
+owners. File-backed grids load directly on those workers. For automatic block
+splitting, the original zones have temporary readers and child slices go to
+their planned owners. Native memory sizing and solver startup assign each
+coarse block to its finest-level owner. The same local volume layout remains
+valid through startup and fixed-topology deformation. Historical geometry
+snapshots are also local. MPI mesh construction requires the MPI extension.
 
 Call `solver.gatherFields(root=0)` on every solver rank to explicitly collect
 mean-flow arrays. It returns a whole-case dictionary on root and None elsewhere.
@@ -1402,10 +1408,10 @@ the existing native-input interface tolerance.
 For MPI, the canonical zone index fixes each coupling node's owner:
 `1 + canonical_zone_index % (comm.size - 1)`. Serial ownership is rank 0.
 The ownership rule depends on the mesh and communicator, not the selected group
-or native load balance. Thus the local node IDs, order and vector sizes remain
-stable between setup and the first solve, even if native zone ownership changes.
-Faces follow the current zone-coordinate ownership and can move between ranks;
-their IDs and global connectivity remain stable. Shared-node coordinates are
+or native load balance. Local node IDs, order and vector sizes remain stable
+between setup and the first solve. Faces returned by `getSurfaceMesh()` follow
+volume zone ownership. The MPhys reference surface retains the original
+round-robin face distribution for reproducible warper inputs. Shared-node coordinates are
 exchanged directly between the required owners. Full surface coordinates are
 neither gathered on root nor broadcast to all ranks.
 
@@ -1427,7 +1433,7 @@ construct a zipper mesh or calculate nodal loads itself. For coupling, see
 Validation covers analytical planar area/connectivity, disconnected coincident
 patches, shared corners, signed/permuted mappings, reversed endpoint declarations,
 CGNS/ADF input, and independent saved geometry. Real MPI checks use unequal zones,
-native ownership changes, repeated resident solves, disjoint communicators, and
+planned ownership, repeated resident solves, disjoint communicators, and
 a communicator excluding world rank 0:
 
 ```bash
@@ -1495,7 +1501,7 @@ Serial checks cover known two-cell loads, shared nodes, warped-quad force/moment
 and virtual-work conservation, all six wall directions, Euler zero-viscous loads,
 pressure/viscous separation, group isolation, saved reference values, and missing
 pressure. MPI checks compare serial node vectors and native integrated forces/
-moments after resident chunks, with native zone repartition, disjoint groups, an
+moments after resident chunks, with unequal zones, disjoint groups, an
 excluded world rank, and collective rejection of inconsistent query controls:
 
 ```bash
@@ -1609,10 +1615,9 @@ solver.solve(final=False)
 
 Supply `displacement` in metres in `getSurfaceMesh()` node order. This works
 before the first solve and during a paused resident session. For repeated
-updates, set `resident=True`. If native load balancing changes zone
-ownership, construct a fresh adapter using the new volume layout and the
-original surface paired with the same IDWarp reference grid. The MPhys builder
-handles this automatically.
+updates, set `resident=True`. The same adapter can be reused after the first
+solve. When replacing the mesh, pair the new volume layout with its matching
+reference surface and rebuild the adapter.
 
 Volume vertices follow CGNS zone order and i-fastest ordering within each zone,
 with interleaved x/y/z components for IDWarp. Block-interface copies remain
@@ -1623,7 +1628,7 @@ directory, not full surface coordinates; IDWarp itself gathers its surface
 inside `setSurfaceDefinition`.
 
 All ranks participate, including ranks with empty arrays. Rebuild the adapter
-if ownership changes (including the initial native load balance). Surface IDs
+if ownership changes. Surface IDs
 and connectivity must remain unchanged during repeated calls. No reference
 coordinate array is retained by this adapter. IDWarp may maintain its own
 reference/internal mesh independently of CFL3D.
@@ -1814,7 +1819,7 @@ Current boundaries and costs:
   ranks. Boundary-search traffic can be expensive. Production timing and peak
   memory for both backends remain unmeasured.
 - The **serial native extension is required on every rank**, even when CFD uses
-  the MPI extension. Rebuild both extensions for API 23. Constructing no adapter
+  the MPI extension. Rebuild both extensions for API 24. Constructing no adapter
   adds no deformation work or persistent reference-grid copy to ordinary CFD.
 
 
@@ -1971,12 +1976,12 @@ Minimal selection avoids increasing controls just because the CFD mesh is finer.
 Automatic uniform selection can be much denser: required indices 0, 3, 8 have
 largest common stride 1. Inspect the resulting lists before production runs.
 These modes do not eliminate whole-zone partition limits or guarantee a specific
-warping time. For ownership, boundary policies and API 23 rebuild requirements,
+warping time. For ownership, boundary policies and API 24 rebuild requirements,
 see the [adapter reference](#native-cfl3d-deformation-adapter-api-22-experimental).
 
 ### Resident coordinate updates (experimental, native API 18)
 
-In 0.3.4 both solver modes accept absolute coordinates before the first solve.
+Since 0.3.4, both solver modes accept absolute coordinates before the first solve.
 All ranks participate, including ranks with no owned vertices. The setter
 checks shape, finite values and point-matched interfaces, then immediately
 installs a copy in the current `VolumeMeshLayout` order. Initial geometry is
@@ -1992,7 +1997,7 @@ with CFL3D(options={"input_grid": "wing.cgns", "resident": True}) as solver:
     solver.setVolumeCoordinates(x)
     solver.solve(final=False)  # first iteration on the deformed mesh
 
-    # Native load balancing may have moved zones to other ranks.
+    # Read the accepted coordinates in the same local ordering.
     x = solver.getVolumeCoordinates()
     x[:, 2] *= 1.001
     solver.setVolumeCoordinates(x)
@@ -2104,8 +2109,29 @@ owned unique nodes in metres; `f_aero` contains integrated nodal forces in N,
 suitable for MELD, not tractions. `group_name=None` uses all wall boundaries.
 Reference surface coordinates are retained in Python for `x_aero0_mesh`. Volume
 reference storage required by IDWarp is owned by IDWarp, not added to the Fortran
-solver. Stable node ownership keeps OpenMDAO vector sizes fixed after the native
-block partition changes.
+solver. The initial volume layout is shared by all warpers. The builder keeps
+the reference face order independent of the MPI volume partition.
+
+To use another warper, pass a factory as `warper`. The builder calls it on
+all ranks on the first changed target of each scenario. The factory receives
+the local solver mesh, the reference surface, the builder communicator and
+expanded `mesh_options`. Treat both input meshes as read-only. For example,
+this factory wraps the existing exponential adapter.
+
+```python
+from cfl3d.mesh import CFL3DMeshAdapter
+
+def make_adapter(mesh, surface, comm, *, stride):
+    return CFL3DMeshAdapter(mesh, surface, comm, control_stride=stride)
+
+builder = CFL3DBuilder(options, warper=make_adapter, mesh_options={"stride": 4})
+```
+
+The returned object implements `warp(surface)`. Its input holds absolute target
+coordinates in the reference node order. It returns finite real absolute
+volume coordinates in metres, shape `(N, 3)`, in `VolumeMeshLayout` order.
+Ranks with zero local points still participate. A custom factory is responsible
+for any backend-specific settings, including its own boundary overrides.
 
 The first evaluation applies the supplied surface before starting CFD. Any
 configured coarse-grid startup runs once on that geometry. All `iterations`
@@ -2113,19 +2139,20 @@ fine-grid cycles run on the target mesh, including when `iterations=1`.
 Subsequent evaluations retain the flow and continue multigrid correction.
 The builder compares each target exactly with the last successfully applied
 surface input across all ranks. Identical targets skip the warper and geometry
-refresh while CFD continues. If native zone ownership changes, the next
-deformation rebuilds the adapter using the new volume partition.
+refresh while CFD continues. The first solve preserves the adapter. A change
+in volume ownership invalidates it before the next deformation.
 
 Resident geometry update failures raise OpenMDAO `AnalysisError`. Initial mesh
 quality checks follow the normal native startup path. Changes to alpha during
 an active session are rejected. Set it before entering the scenario.
 
-To exercise first deformation, zone redistribution and repeated targets on
-two unequal blocks, run both adapter checks with the optional dependencies installed.
+To check single adapter construction, first deformation and repeated targets
+on two unequal blocks, run these tests with the optional dependencies installed.
 
 ```bash
 PYTHONPATH=. mpirun -np 3 python tests/python/validate_mphys_geometry.py --warper idwarp
 PYTHONPATH=. mpirun -np 3 python tests/python/validate_mphys_geometry.py --warper cfl3d
+PYTHONPATH=. mpirun -np 3 python tests/python/validate_mphys_geometry.py --warper custom
 ```
 
 Scenarios run sequentially on a communicator. The post component finalizes the

@@ -1,4 +1,4 @@
-"""Stable distributed coupling nodes across native repartition and split comms."""
+"""Stable distributed coupling nodes across native startup and split comms."""
 import argparse
 import json
 from pathlib import Path
@@ -107,9 +107,9 @@ def run(comm, directory):
             solver.boundary_overrides.pop(key, None)
         before_owners = solver._mesh_owners
         result = solver.solve(output_directory=directory)
+        assert tuple(result.zone_owners.values()) == before_owners
         if comm.size == 3:
-            assert before_owners == (1, 2)
-            assert tuple(result.zone_owners.values()) == (2, 1)
+            assert before_owners == (2, 1)
         for step in range(2):
             with patch.object(solver, '_gather_mesh', side_effect=AssertionError('global mesh gather')), \
                  patch.object(solver, '_surface_collective', side_effect=AssertionError('global wall gather')):
@@ -130,7 +130,7 @@ def run(comm, directory):
             if comm.rank == 0 else None)
     compare(solver, solver.getSurfaceMesh('Wing'), reference)
     if comm.rank == 0:
-        print('Surface geometry: exact serial match, stable ownership across native repartition, no global gather', flush=True)
+        print('Surface geometry: exact serial match, stable ownership across native startup, no global gather', flush=True)
 
 
 def main():

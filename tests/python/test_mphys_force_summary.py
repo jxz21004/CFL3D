@@ -27,6 +27,14 @@ class MPhysForceSummaryTests(unittest.TestCase):
         builder._active = session
         return builder, session, solver
 
+    def test_invalid_warper_factory_rejected_before_deformation(self):
+        builder = CFL3DBuilder({'input_grid': 'unused.cgns'}, warper=lambda *args: object())
+        builder.comm = None
+        solver = Mock()
+        solver._checked.side_effect = lambda operation: operation()
+        with self.assertRaisesRegex(TypeError, 'warp[(]surface[)]'):
+            builder._create_adapter(solver)
+
     def test_final_loads_survive_close_without_double_counting(self):
         builder, session, solver = self.session()
         expected = session.functions.copy()

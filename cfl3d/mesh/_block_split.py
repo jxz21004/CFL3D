@@ -194,7 +194,7 @@ def install_split(solver):
         solver._mesh_metadata(solver.mesh), comm.size-1, solver.options.multigrid_levels)
         if comm.rank == 0 else None)
     plan = comm.bcast(plan, root=0)
-    owners = tuple(1+i % (comm.size-1) for i in range(len(plan.zones)))
+    owners = solver._plan_zone_owners(plan)
     def slices():
         local = {z.name:z.coordinates for z in solver.mesh.zones if z.coordinates is not None}
         outgoing = [{} for _ in range(comm.size)]

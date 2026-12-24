@@ -68,6 +68,9 @@ c     nbuf0    - maximum number of internal buffers
 c     mxbcfil0 - maximum number of auxiliary files for setting 2000
 c                series bc's
 c
+#if defined(PYTHON_API) && defined(DIST_MPI)
+      use cfl3d_python_state, only: py_expand_partition
+#endif
 #   ifdef CMPLX
       implicit complex(a-h,o-z)
 #   endif
@@ -847,10 +850,14 @@ c     allocate blocks to nodes
 c
 c***********************************************************************
 c
+#if defined(PYTHON_API) && defined(DIST_MPI)
+      call py_expand_partition(ngrid,nblg,ncgg,mblk2nd)
+#else
       call compg2n(nblock,ngrid,ncgg,nblg,idimg,jdimg,kdimg,
      .             nblcg,nnodes,iwrk,myid,myhost,mblk2nd,
      .             mycomm,maxgr0,maxbl0,ierrflg,ibufdim0,
      .             nbuf0,bou,nou)
+#endif
 c
       write(iunit,200)
       write(iunit,201) nblock,nnodes

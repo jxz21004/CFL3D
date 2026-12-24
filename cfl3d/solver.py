@@ -1,6 +1,7 @@
 """Python-owned configuration and arrays passed directly to the native solver."""
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict, replace
+from functools import lru_cache
 from collections.abc import Mapping, MutableMapping
 from contextlib import ExitStack
 from copy import deepcopy
@@ -17,7 +18,7 @@ import numpy as np
 from .cgns import CGNSMesh
 
 _NATIVE_LOCK = threading.Lock()
-_NATIVE_API_VERSION = 23
+_NATIVE_API_VERSION = 24
 _AUTO_COMM = object()
 _DEFAULT_RESTART_INTERVAL = 99999
 _MODELS = {"euler": 0, "laminar": 1, "sa": 5, "sst": 7, "komega": 6, "gamma-theta": 40,
@@ -569,6 +570,20 @@ class SolverResult:
                     write_zone(SimpleNamespace(name=name), q)
 
 
+@lru_cache(maxsize=4)
+def _plan_partition(native, dimensions, workers):
+    """Reuse immutable rank numbers across scenarios with the same block sizes.
+
+    Python grids have no embedded parents. Only ordered finest dimensions and
+    worker count enter compg2n. No communicator or coordinate array is cached.
+    """
+    dims = np.asarray(dimensions, dtype=np.int32).T
+    owners, status = native.py_plan_partition(dims, workers)
+    if status or set(owners) != set(range(1, workers + 1)):
+        raise ValueError("Native partition requires valid dimensions and at least one zone per worker")
+    return tuple(map(int, owners))
+
+
 class CFL3D:
     """Native solver with an optional collective mpi4py communicator.
 
@@ -717,14 +732,23 @@ class CFL3D:
                  for z in mesh.zones]
         return CGNSMesh(zones, mesh.source, deepcopy(mesh.split_sources))
 
+    def _plan_zone_owners(self, mesh):
+        def plan():
+            if self.comm.rank == 0:
+                dimensions = tuple(tuple(z.dimensions) for z in mesh.zones)
+                return _plan_partition(self._native_module(), dimensions, self.comm.size - 1)
+        return self.comm.bcast(self._checked(plan), root=0)
+
     def _install_distributed_mesh(self, complete):
         from ._mpi_objects import mesh_communicator
         metadata = self._checked(lambda: self._mesh_metadata(complete) if self.comm.rank == 0 else None)
         self.mesh = self.comm.bcast(metadata, root=0)
         self.comm = mesh_communicator(self.comm, self.mesh)
-        # Input placement is temporary. After the first native solve, coordinates
-        # move to the actual load-balancer owners, without a global broadcast.
-        owners = tuple(1+i % (self.comm.size-1) for i in range(len(self.mesh.zones)))
+        # Load directly on the final workers. With automatic splitting each
+        # original zone first needs one reader to supply its child slices.
+        split = self.comm.size - 1 > len(self.mesh.zones)
+        owners = (tuple(range(1, len(self.mesh.zones) + 1)) if split
+                  else self._plan_zone_owners(self.mesh))
         from_file = self.comm.bcast(
             bool(complete.source and all(z.coordinates is None for z in complete.zones))
             if self.comm.rank == 0 else None, root=0)
@@ -744,7 +768,7 @@ class CFL3D:
             zone.coordinates = local.get(zone.name)
         self._mesh_owners = owners
         self._zone_owners = None
-        if self.comm.size-1 > len(self.mesh.zones):
+        if split:
             from .mesh._block_split import install_split
             install_split(self)
 
@@ -1075,7 +1099,7 @@ class CFL3D:
         if owners is None:
             owners = getattr(self, "_zone_owners", None)
         if owners is None or len(owners) != len(self.mesh.zones):
-            owners = tuple(1+i % (self.comm.size-1) for i in range(len(self.mesh.zones)))
+            owners = self._mesh_owners
         return owners
 
     def _require_flow_state(self):
@@ -1395,14 +1419,17 @@ class CFL3D:
         coupling nodes owned by this rank, ordered by stable int64 node_ids.
         Connectivity (M,4) uses GLOBAL node IDs, including remote nodes; faces
         follow native zone ownership. face_ids and face_keys identify each wall
-        cell. Host arrays can be empty. Node ownership stays fixed across the
-        first native load balance, so future MPhys vector shapes remain stable.
+        cell. Host arrays can be empty. Coupling node ownership is independent
+        of the native volume partition, so MPhys vector shapes remain stable.
 
         After solve, use its geometry snapshot, just as getSolution does. Node
         IDs use CGNS topology, not coordinate merging, and are not compact indices.
         Returned arrays are independent copies. This does not construct a zipper
         or support periodic/nonconforming interfaces.
         """
+        return self._surface_mesh(groupName)
+
+    def _surface_mesh(self, groupName, *, reference_faces=False):
         def validate():
             if groupName is not None and not isinstance(groupName, str):
                 raise ValueError("groupName must be a CGNS/group name or None")
@@ -1424,7 +1451,7 @@ class CFL3D:
         def wall_keys():
             if solved:
                 return set(self._last_wall_fields)
-            return {(z.name, b.name) for z in mesh.zones if z.coordinates is not None
+            return {(z.name, b.name) for z in mesh.zones if reference_faces or z.coordinates is not None
                     for b in z.boundaries
                     if abs(self.boundary_overrides.get(
                         (z.name, b.name), _BC_TYPES.get(b.bc_type, (0, ())))[0])
@@ -1433,7 +1460,8 @@ class CFL3D:
         owners = ((0,)*len(mesh.zones) if self.comm is None else
                   tuple(self._last_result.zone_owners[z.name] for z in mesh.zones) if solved else
                   self._mesh_owners)
-        return build_surface_mesh(mesh, members, self._checked(wall_keys), owners, self.comm, self._checked)
+        return build_surface_mesh(mesh, members, self._checked(wall_keys), owners, self.comm, self._checked,
+                                  reference_faces=reference_faces)
 
     def getSurfaceForces(self, groupName=None, *, component="total"):
         """Return owned nodal forces in N, aligned with getSurfaceMesh(groupName).
@@ -1963,7 +1991,9 @@ class CFL3D:
         # 原生 REUE 使用百万 Reynolds 数、温度使用 Rankine；负 DT 表示按 CFL 选步长。
         # flow_mode is validated as steady before reaching here. Positive native
         # DT is a fixed physical time step, not a positive CFL or an explicit scheme.
-        return dict(dims=dims, counts=counts, bcs=np.array(bc_rows, dtype=np.int32).T.copy(order="F"),
+        owners = (np.zeros(len(zones), dtype=np.int32) if self.comm is None
+                  else np.asarray(self._mesh_owners, dtype=np.int32))
+        return dict(dims=dims, owners=owners, counts=counts, bcs=np.array(bc_rows, dtype=np.int32).T.copy(order="F"),
                     bcdata=np.array(data_rows, dtype=np.float64).T.copy(order="F"), blocks=blocks,
                     connections=conn, flow=np.array([o.mach, o.alpha, o.beta, o.reynolds/1e6, o.temperature*1.8, int(o.y_up), 0.]),
                     reference=np.array([o.sref, o.cref, o.bref, *o.moment_center]),
@@ -2148,7 +2178,7 @@ class CFL3D:
         """Return owned current coordinates (N,3), metres, CGNS i-fastest order.
 
         No reference grid is saved. The caller may retain this independent copy
-        as x0. Re-fetch after the first solve, which may change zone ownership.
+        as x0. The native zone partition is established before the first solve.
         Initial coordinates are visible immediately. Resident updates become
         visible after the next successful solve.
         """
@@ -2162,7 +2192,7 @@ class CFL3D:
         Before the first solve, install the validated input immediately so all
         startup levels use it. After startup, a paused resident solver stages
         the update until the next solve, retaining flow and turbulence. No grid
-        file is written. Recheck block ownership after the first solve.
+        file is written. Rebuild adapters if the mesh topology is replaced.
         """
         from .mesh import VolumeMeshLayout
         self._check_resident_members()

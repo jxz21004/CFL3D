@@ -64,7 +64,10 @@ for mode in ('file','complete'):
         np.testing.assert_array_equal(layout.coordinates(solver.mesh).ravel(), original[layout.component_indices()])
         assert f'zone0/{wall_name}' in solver._cgns_surface_groups()
         solver.getSurfaceMesh(f'zone0/{wall_name}')  # collective topology and ownership check
+        owners = solver._mesh_owners
         result=solver.solve(output_directory=root/mode,final=legacy)
+        assert tuple(result.zone_owners.values()) == owners
+        np.testing.assert_array_equal(layout.coordinates(solver.mesh).ravel(), original[layout.component_indices()])
         if not legacy:
             assert solver.getRuntimeInfo()['initializations']==1
         if not legacy:

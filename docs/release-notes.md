@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.3.5 — Shared MPI partition and custom mesh adapters
+
+Native interface version **24**.
+
+- Compute zone ownership with CFL3D's `compg2n` before adapter setup. The
+  Python MPI solver uses the same owners for volume data, memory sizing and
+  multigrid initialization. The standalone executable keeps its original path.
+- Preserve the MPhys reference face order and reuse one adapter for a fixed
+  scenario mesh. The builder accepts a callable factory alongside the built-in
+  IDWarp and CFL3D adapters.
+- Rebuild both native extensions and restart Python/MPI processes. Volume
+  ownership before the first solve can differ from 0.3.4. Obtain local sizes
+  and indices from the current mesh instead of assuming round-robin ownership.
+
 ## 0.3.4 — Initial mesh deformation and multigrid controls
 
 Native interface version **23**.

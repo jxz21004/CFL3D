@@ -10,6 +10,23 @@ from test_resident_native import native_session, readout
 
 
 class GeometryNativeTests(unittest.TestCase):
+    def test_partition_uses_native_order_and_worker_count(self):
+        from cfl3d.solver import _plan_partition
+        # The two large blocks are tied. Keep native tie breaking and
+        # assign the smallest remaining block to the least loaded worker.
+        sizes = ((9, 9, 9), (9, 17, 9), (9, 17, 9), (9, 5, 9))
+        owners = _plan_partition(_native, sizes, 2)
+        self.assertEqual(owners, (1, 1, 2, 2))
+        self.assertIs(owners, _plan_partition(_native, sizes, 2))
+        self.assertEqual(_plan_partition(_native, sizes, 3), (3, 1, 2, 3))
+        self.assertEqual(_plan_partition(_native, sizes, 1), (1, 1, 1, 1))
+        self.assertEqual(_plan_partition(_native, sizes[::-1], 2), (2, 1, 2, 1))
+        for workers in (0, 5):
+            with self.assertRaises(ValueError):
+                _plan_partition(_native, sizes, workers)
+        with self.assertRaises(ValueError):
+            _plan_partition(_native, ((1, 9, 9),), 1)
+
     def test_initial_coordinates_match_predeformed_input(self):
         from cfl3d import CFL3D
         config = dict(iterations=1, multigrid_levels=3, mesh_sequence=True,

@@ -1,5 +1,12 @@
 # Distributed storage migration
 
+Native API 24 plans MPI owners once per ordered zone-size list and worker
+count using the original `compg2n`. Python caches up to four immutable plans
+on the calling host. Each solver passes its own plan to `py_configure`.
+Both `sizer` and `mgbl` expand that plan to include coarse blocks. The
+Python interface has no embedded parents. Supporting embedded blocks would
+also require their parent map in the plan and cache key.
+
 Native API 20 permits retrying expected resident geometry failures by submitting
 new fixed-topology coordinates. Flow is retained; complete geometry refresh and
 checks must succeed before iteration resumes. Geometry is not automatically
@@ -27,10 +34,10 @@ Native grid setup and surface analysis still need further work on peak host memo
 - Global zone order/dimensions, connectivity, BC/group metadata, per-boundary force
   integrals, and per-boundary wetted areas remain available on all ranks.
 - `result.zone_owners` gives the actual native load-balancer map in `solver.comm`.
-  File inputs load metadata on root and coordinates only on their initial workers;
-  an explicitly supplied complete `CGNSMesh` retains the compatibility scatter.
-  Coordinates then move if the native owner differs. Non-owned `zone.coordinates`
-  is None; `zone.dimensions` remains valid.
+  File inputs load metadata on root and coordinates on their planned workers.
+  An explicitly supplied complete `CGNSMesh` retains the compatibility scatter.
+  Automatic splitting sends child slices from original readers to final owners.
+  Non-owned `zone.coordinates` is None and `zone.dimensions` remains valid.
 - f2py mean-flow and wall buffers are allocated after the native partition is
   known. Neither detailed array is Allreduced. Only the host accepts global input
   coordinates through `rp3d`; workers obtain their grid through native MPI setup.
@@ -332,7 +339,7 @@ Current prototype boundaries:
   initialize a new context. Arbitrary live updates remain future work.
 - `resident` defaults to False. Updating builds alone does not opt into this path.
 
-Rebuild both extensions for API 23 and restart existing Python processes.
+Rebuild both extensions for API 24 and restart existing Python processes.
 
 ```bash
 python tools/build_python.py --jobs 8
@@ -412,9 +419,9 @@ Unequal-zone gamma-Re_theta fixture, first solve:
 | 1 | 1,632,800 | 153,600 | 190,896 | 3,840 |
 | 2 | 999,004 | 92,160 | 116,400 | 768 |
 
-The unequal case deliberately causes native owners to differ from the initial
-coordinate placement. Tests check that coordinates and saved geometry follow the
-new owners, all native records survive continuation, and results match serial.
+The unequal case deliberately assigns the larger second zone to worker 1.
+Tests check that ownership stays fixed through startup, all native records
+survive continuation, and results match serial.
 These numbers count the indicated data categories, not every local copy and not
 process RSS.
 
@@ -513,6 +520,6 @@ There is no handwritten GMRES and no automatic dependency-based switching or
 failure fallback. Neither backend retains x0 or changes resident flow until a
 candidate is submitted. Whole-zone partitioning, replicated topology metadata,
 distance-search traffic and production scaling remain limitations. Both native
-extensions must support API 23. PETSc is optional and loaded only on request;
+extensions must support API 24. PETSc is optional and loaded only on request;
 its build must use a compatible MPI runtime. See the
 [backend reference](python-wrapper.md#fmem-linear-solver-backends).

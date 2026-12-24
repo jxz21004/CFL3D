@@ -114,13 +114,13 @@ class SurfaceTopology:
         return 0 if size == 1 else 1 + zone % (size-1)
 
 
-def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checked):
+def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checked, *, reference_faces=False):
     """Return owned unique nodes and locally owned faces with global connectivity.
 
-    Faces follow current native zone placement. Coupling nodes instead use a
-    fixed owner derived from their canonical zone, so setup-time vector shapes
-    remain valid after the first native load-balance. Canonical coordinates are
-    requested directly from the current zone owner, not selected by message order.
+    Solver faces follow volume ownership. The initial coupling reference
+    keeps the historical round-robin face order using replicated topology.
+    Coordinate checks always run on volume owners. Canonical node coordinates
+    are requested from the corresponding zone owner.
     """
     rank, size = (0, 1) if comm is None else (comm.rank, comm.size)
     topology = checked(lambda: SurfaceTopology(mesh))
@@ -135,6 +135,8 @@ def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checke
         for g, zone in enumerate(mesh.zones):
             if (zone.coordinates is not None) != (coordinate_owners[g] == rank):
                 raise RuntimeError("Surface coordinate payload differs from its declared zone owner")
+            local_xyz = zone.coordinates is not None
+            owns_faces = (1 + g % (size-1) == rank if reference_faces and size > 1 else local_xyz)
             for boundary in zone.boundaries:
                 key = zone.name, boundary.name
                 points = topology.point_range(g, boundary.point_range)
@@ -142,21 +144,25 @@ def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checke
                 tangents = [a for a in range(3) if a != axis]
                 lo, hi = points.min(axis=1), points.max(axis=1)
                 nu, nv = (int(hi[a]-lo[a]) for a in tangents)
-                if key in members and key in wall_keys:
-                    if zone.coordinates is None:
-                        raise RuntimeError("Owned wall has no coordinate payload")
+                first_face = offset
+                offset += nu*nv
+                if (local_xyz or owns_faces) and key in members and key in wall_keys:
                     nodes = np.empty((nu+1, nv+1), dtype=np.int64)
                     for u, v in np.ndindex(nodes.shape):
                         point = lo.copy()
                         point[tangents] += (u, v)
                         node = topology.canonical(g, point)
+                        nodes[u, v] = node
+                        if not local_xyz:
+                            continue
                         xyz = zone.coordinates[tuple(point)]
                         if not np.isfinite(xyz).all():
                             raise ValueError("Surface coordinates must be finite")
                         if node in coordinates and not np.allclose(coordinates[node], xyz, rtol=1e-10, atol=1e-10):
                             raise ValueError("One-to-one interface coordinates do not coincide")
                         coordinates[node] = xyz.copy()
-                        nodes[u, v] = node
+                    if not owns_faces:
+                        continue
                     # C ordering matches the two cell axes in result.wall_forces.
                     patch = np.stack((nodes[:-1, :-1], nodes[1:, :-1],
                                       nodes[1:, 1:], nodes[:-1, 1:]), axis=-1).reshape(-1, 4)
@@ -164,9 +170,8 @@ def build_surface_mesh(mesh, members, wall_keys, coordinate_owners, comm, checke
                     if (-1)**axis * (1 if lo[axis] == 0 else -1) < 0:
                         patch = patch[:, [0, 3, 2, 1]]
                     faces.extend(patch)
-                    ids.extend(range(offset, offset+nu*nv))
+                    ids.extend(range(first_face, offset))
                     keys.extend([key]*(nu*nv))
-                offset += nu*nv
         return coordinates, np.asarray(faces, dtype=np.int64).reshape(-1, 4), np.asarray(ids, dtype=np.int64), tuple(keys)
 
     local, faces, face_ids, face_keys = checked(local_faces)
